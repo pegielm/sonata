@@ -352,6 +352,7 @@ export type ViewId =
   | "data"
   | "blackboard"
   | "loot"
+  | "traffic"
   | "report"
   | "solution"
   | "tree"

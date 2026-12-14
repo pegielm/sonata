@@ -1591,6 +1591,8 @@ export const startTarget = (pentestId: string) => targetAction(pentestId, "start
 export const stopTarget = (pentestId: string) => targetAction(pentestId, "stop");
 export const restartTarget = (pentestId: string) => targetAction(pentestId, "restart");
 
+import { asTrafficItem, type ReplayResult, type TrafficDetail, type TrafficItem } from "./traffic";
+
 // ---- Usage, coverage, autonomy, sandbox status, lessons, retest ----
 import type {
   AutonomyLogEntry,
@@ -2190,4 +2192,53 @@ export async function loadReportCheck(pentestId: string): Promise<ReportIssue[] 
   const body = await getJson(pentestUrl(pentestId, "report/check"));
   if (!isObject(body) || !Array.isArray(body.issues)) return null;
   return body.issues.filter((i) => isObject(i) && typeof i.kind === "string") as unknown as ReportIssue[];
+}
+
+// ---- Traffic: recorded HTTP evidence + operator replay (backend/app/traffic_api.py) ----
+
+/** The pentest's recorded exchanges, newest first. null when the request failed. Not cached: the list grows
+ *  while agents run, and the view polls it. */
+export async function loadTraffic(pentestId: string): Promise<{ items: TrafficItem[]; total: number } | null> {
+  const body = await getJson(pentestUrl(pentestId, "traffic"), true);
+  if (!isObject(body) || !Array.isArray(body.items)) return null;
+  const items = body.items.map(asTrafficItem).filter((x): x is TrafficItem => x !== null);
+  return { items, total: typeof body.total === "number" ? body.total : items.length };
+}
+
+/** One exchange with its request / response text. null when it does not exist or the request failed. */
+export async function loadExchange(pentestId: string, evidenceId: string): Promise<TrafficDetail | null> {
+  const body = await getJson(pentestUrl(pentestId, `traffic/${encodeURIComponent(evidenceId)}`), true);
+  const item = asTrafficItem(body);
+  if (!item || !isObject(body)) return null;
+  return {
+    ...item,
+    request: typeof body.request === "string" ? body.request : "",
+    request_cut: body.request_cut === true,
+    response: typeof body.response === "string" ? body.response : "",
+    response_cut: body.response_cut === true,
+    intact: typeof body.intact === "boolean" ? body.intact : null,
+    redirects: Array.isArray(body.redirects) ? body.redirects.filter((x): x is string => typeof x === "string") : [],
+  };
+}
+
+/** Replay a recorded exchange as the operator. Returns the result, or { failed } with the backend's reason. */
+export async function replayExchange(
+  pentestId: string,
+  evidenceId: string,
+  opts: { confirm?: boolean; headers?: Record<string, string> } = {},
+): Promise<ReplayResult | { failed: string }> {
+  try {
+    const res = await api(pentestUrl(pentestId, `traffic/${encodeURIComponent(evidenceId)}/replay`), jsonPost({
+      confirm: !!opts.confirm,
+      ...(opts.headers && Object.keys(opts.headers).length ? { headers: opts.headers } : {}),
+    }));
+    const data = (await res.json().catch(() => null)) as unknown;
+    if (!res.ok) {
+      const detail = isObject(data) && typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
+      return { failed: detail };
+    }
+    return data as ReplayResult;
+  } catch {
+    return { failed: "The backend did not answer." };
+  }
 }

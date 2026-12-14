@@ -1137,3 +1137,7 @@
   .su-kv dd { padding-left: 0; }
   .su-block-foot .su-foot-spacer { display: none; }
 }
+
+/* Traffic view (recorded HTTP evidence + replay) */
+.tf .tf-linked { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+.tf .tf-overrides { width: 100%; min-height: 64px; resize: vertical; font: 12px/1.5 var(--mono); }

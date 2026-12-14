@@ -1864,5 +1864,7 @@ from .preflight_api import router as _preflight_router  # noqa: E402 — POST /a
 app.include_router(_preflight_router)  # before the UI mount
 from .setup_api import router as _setup_router  # noqa: E402 — POST .../activate, POST /api/pentests/setup
 app.include_router(_setup_router)  # before the UI mount
+from .traffic_api import router as _traffic_router  # noqa: E402 — GET .../traffic[/{eid}], POST .../replay
+app.include_router(_traffic_router)  # before the UI mount
 
 _mount_ui()

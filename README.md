@@ -78,6 +78,11 @@ the agents produce is stored as plain Markdown files that you can read and edit.
 - **Guided setup and preflight.** A setup agent can configure an engagement with you. A deterministic
   preflight check reports configuration problems before launch.
 - **Budgets and limits:** token, time, agent-count and concurrency limits per engagement.
+- **Target noise profile.** An optional per-engagement pacing profile rate-limits sonata's own HTTP tools
+  per target host, backs off when the target answers 429 or 503, and gives shell-capable agents matching
+  rate flags for their scanners.
+- **Traffic view and replay.** Every recorded HTTP exchange can be inspected byte for byte, linked to the
+  findings that cite it, and replayed by the operator inside the engagement scope.
 - **Optional extras:** a Docker execution sandbox, a Playwright browser tool, OpenTelemetry tracing,
   and OS keyring storage for API keys.
 
@@ -544,6 +549,14 @@ Other engagement features:
 - **Lessons:** short technique notes that are offered to later engagements. They are created only from
   validated findings, with target names, hosts and secrets removed. You can turn them off.
 - **Retest:** re-runs a validated finding against the current target.
+- **Traffic:** the **Traffic** tab lists every exchange in `outputs/evidence/` with its status, size and
+  the findings that cite it, shows the exact request and response, and checks that the stored response
+  still matches its recorded hash. **Replay** sends a recorded `http_request` again and records the result
+  as new evidence that points at the original, with a short comparison (status, body, size). A replay is
+  checked against the engagement scope like an agent request and is never widened, paced by the noise
+  profile, and asks for confirmation for any method other than GET, HEAD and OPTIONS. Header values that
+  are stored redacted (Authorization, Cookie, ...) are not re-sent unless you supply them. API:
+  `GET /api/pentests/{id}/traffic[/{evidence_id}]` and `POST /api/pentests/{id}/traffic/{evidence_id}/replay`.
 - **Checkpoints:** fork, revert or merge conversations (built-in loop only).
 - **Transcripts:** every session is saved to `transcript.jsonl`. After a restart the UI replays it, and
   you can resume an unfinished session by sending it a message.
@@ -618,7 +631,7 @@ The web UI has these views:
 - **Overview:** roster, settings, autonomy, usage, coverage, lessons, managed target and export.
 - **Agents:** floating windows or a chat layout. Each agent has slash commands (such as `/compact`,
   `/fork` and `/clear`), a context-usage meter, live shell output and an operator terminal.
-- **Pentest Data**, **Vulnerabilities** and **Report**.
+- **Pentest Data**, **Vulnerabilities**, **Loot**, **Traffic** and **Report**.
 - **Agent map:** shows which agent spawned which.
 - **Overseer**.
 - **Solution** and **Blackboard** (CTF mode only).

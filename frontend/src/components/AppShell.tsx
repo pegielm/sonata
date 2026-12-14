@@ -16,6 +16,7 @@ const NAV: Array<{ id: ViewId; label: string; icon: IconName; ctf?: "only" | "hi
   { id: "blackboard", label: "Blackboard", icon: "document", ctf: "only" },
   { id: "vulns", label: "Vulnerabilities", icon: "shield", ctf: "hide" },
   { id: "loot", label: "Loot", icon: "folder" },
+  { id: "traffic", label: "Traffic", icon: "terminal" },
   { id: "orchestrator", label: "Orchestrator", icon: "merge" }, // shown only while orchestrator mode is on
   { id: "report", label: "Report", icon: "document", ctf: "hide" },
   { id: "solution", label: "Solution", icon: "flag", ctf: "only" },
