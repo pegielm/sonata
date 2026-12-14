@@ -50,7 +50,7 @@ def stable_base(pentest_id: str) -> str:
     working_dir would move the outputs base, and the conversation would vanish on reload while the writer
     kept appending to the old location."""
     from . import state  # lazy: state imports this module
-    return str(Path(state.DATA_ROOT) / pentest_id / "outputs")
+    return str(state.managed_workspace(pentest_id) / "outputs")
 
 
 def base_for(pentest_id: str | None, base: str | None) -> str | None:

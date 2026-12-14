@@ -21,7 +21,9 @@ def test_defaults_are_unchanged_without_the_override(monkeypatch):
     monkeypatch.delenv("SONATA_DATA_DIR", raising=False)
     monkeypatch.delenv("PENTEST_DB", raising=False)
     assert db.default_db_path() == REPO / "data" / "app.db"
-    assert state.default_data_root() == REPO / ".pentests"
+    # workspaces live OUTSIDE the source tree by default (the legacy <repo>/.pentests is read-compatible)
+    assert state.default_data_root() == Path.home() / ".sonata" / "pentests"
+    assert state.legacy_data_root() == REPO / ".pentests"
 
 
 def test_data_dir_relocates_db_and_workspaces(monkeypatch, tmp_path):
@@ -44,7 +46,7 @@ def test_blank_values_fall_back_to_the_defaults(monkeypatch):
     monkeypatch.setenv("SONATA_DATA_DIR", "   ")
     monkeypatch.setenv("PENTEST_DB", "")
     assert db.default_db_path() == REPO / "data" / "app.db"
-    assert state.default_data_root() == REPO / ".pentests"
+    assert state.default_data_root() == Path.home() / ".sonata" / "pentests"
 
 
 def test_managed_dir_guard_follows_the_data_root(monkeypatch, tmp_path):
@@ -57,13 +59,18 @@ def test_managed_dir_guard_follows_the_data_root(monkeypatch, tmp_path):
     assert not state._is_managed_dir(str(tmp_path / "users-own-dir"))
 
 
-def test_default_cwd_is_repo_root_in_a_checkout():
-    assert state.default_cwd() == str(REPO)
+def test_default_cwd_is_never_the_source_tree(monkeypatch, tmp_path):
+    monkeypatch.setenv("SONATA_DATA_DIR", str(tmp_path / "data"))
+    cwd = Path(state.default_cwd())
+    assert cwd == tmp_path / "data" / "pentests" / "_default" and cwd.is_dir()
+    assert REPO not in cwd.parents and cwd != REPO
 
 
-def test_default_cwd_falls_back_to_data_dir_off_checkout(monkeypatch, tmp_path):
-    data = tmp_path / "data"
-    monkeypatch.setenv("SONATA_DATA_DIR", str(data))
-    monkeypatch.setattr(state, "__file__", str(tmp_path / "site-packages" / "app" / "state.py"))
-    assert state.default_cwd() == str(data)
-    assert data.is_dir()
+def test_legacy_workspace_is_still_used(monkeypatch, tmp_path):
+    new_root, old_root = tmp_path / "new", tmp_path / "old"
+    monkeypatch.setattr(state, "DATA_ROOT", new_root)
+    monkeypatch.setattr(state, "LEGACY_DATA_ROOT", old_root)
+    (old_root / "p-old").mkdir(parents=True)
+    assert Path(state._data_dir({"id": "p-old"})) == old_root / "p-old"  # existing pentest keeps its files
+    assert Path(state._data_dir({"id": "p-new"})) == new_root / "p-new"
+    assert state._is_managed_dir(str(old_root / "p-old")) and state._is_managed_dir(str(new_root / "p-new"))

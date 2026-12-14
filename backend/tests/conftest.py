@@ -16,9 +16,12 @@ from pathlib import Path
 
 # Redirect the doc store to a temp db BEFORE importing app (db path is bound at import). Never touches
 # the real data/app.db. Cleaned per-session by the OS temp dir; unlinked here for a clean slate each run.
-_TMP_DB = Path(tempfile.gettempdir()) / "sonata_pytest.db"
+_TMP_DB = Path(tempfile.gettempdir()) / "sonata_pytest" / "sonata_pytest.db"
+_TMP_DB.parent.mkdir(parents=True, exist_ok=True)
 _TMP_DB.unlink(missing_ok=True)
 os.environ["PENTEST_DB"] = str(_TMP_DB)
+# App-owned workspaces (state.DATA_ROOT) go to a throwaway dir too — never ~/.sonata or the source tree.
+os.environ.setdefault("SONATA_DATA_DIR", str(Path(tempfile.gettempdir()) / "sonata_pytest_data"))
 
 # No background /models fetches from unit tests (provider_models lazy pull); its own test calls it directly.
 os.environ["SONATA_LAZY_MODELS"] = "0"

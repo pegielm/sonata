@@ -18,16 +18,26 @@ from . import tool_output as _to
 from . import tracing, transcripts
 from .knowledge import SECTION_DIRS
 
-def default_cwd() -> str:
-    """Default working directory for a real agent when a pentest has none set: the repo root in a source
-    checkout, else (non-editable install / Docker image, where `parents[2]` is inside site-packages) the
-    data directory - $SONATA_DATA_DIR, or the directory holding app.db - created if needed."""
-    here = Path(__file__).resolve()
-    for cand in list(here.parents)[1:4]:  # same probe as cli.find_repo
-        if (cand / "frontend" / "package.json").is_file() and (cand / "backend" / "app").is_dir():
-            return str(cand)
+def default_data_root() -> Path:
+    """Root of the app-owned workspaces. $SONATA_DATA_DIR/pentests when that override is set (containers /
+    packaged installs), else ~/.sonata/pentests — deliberately OUTSIDE the source tree, so an agent working
+    in its workspace is never next to sonata's own code, database or key. Pentests created before this
+    change keep their workspace under the legacy <repo>/.pentests (see `_data_dir`)."""
     data_dir = (os.environ.get("SONATA_DATA_DIR") or "").strip()
-    base = Path(data_dir).expanduser() if data_dir else Path(os.environ.get("PENTEST_DB") or "app.db").resolve().parent
+    if data_dir:
+        return Path(data_dir).expanduser() / "pentests"
+    return Path.home() / ".sonata" / "pentests"
+
+
+def legacy_data_root() -> Path:
+    """Where app-owned workspaces lived before they moved out of the source tree (read for compatibility)."""
+    return Path(__file__).resolve().parents[2] / ".pentests"
+
+
+def default_cwd() -> str:
+    """Default working directory for a real agent when a pentest has none set: a scratch dir under the
+    workspace root (never the source checkout), created if needed."""
+    base = default_data_root() / "_default"
     try:
         base.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -36,19 +46,21 @@ def default_cwd() -> str:
 
 
 DEFAULT_CWD = default_cwd()
-
-
-def default_data_root() -> Path:
-    """Root of the app-owned workspaces. $SONATA_DATA_DIR/pentests when that override is set (containers /
-    packaged installs, where the package dir is read-only site-packages), else <repo>/.pentests."""
-    data_dir = (os.environ.get("SONATA_DATA_DIR") or "").strip()
-    if data_dir:
-        return Path(data_dir).expanduser() / "pentests"
-    return Path(__file__).resolve().parents[2] / ".pentests"
-
-
-# App-owned workspace for pentests that have no source dir (blackbox) — gitignored.
+# App-owned workspace for pentests that have no source dir (blackbox).
 DATA_ROOT = default_data_root()
+LEGACY_DATA_ROOT = legacy_data_root()
+
+
+def managed_workspace(pentest_id: str) -> Path:
+    """<DATA_ROOT>/<id>, unless (backward compatibility) only the legacy <repo>/.pentests/<id> exists."""
+    pid = pentest_id or "unscoped"
+    new = Path(DATA_ROOT) / pid
+    old = Path(LEGACY_DATA_ROOT) / pid
+    if not new.exists() and old.is_dir():
+        return old
+    return new
+
+
 # Agent artifacts live under <workspace>/outputs/ (so source and outputs are cleanly separated:
 # the pentest dir is `src/` + `outputs/{overview,attack-surface,findings,validation}/`).
 OUTPUTS_SUBDIR = "outputs"
@@ -131,7 +143,7 @@ def _data_dir(pentest: dict) -> str:
     wd = (pentest.get("working_dir") or "").strip()
     if wd and Path(wd).is_dir():
         return wd
-    d = DATA_ROOT / (pentest.get("id") or "unscoped")
+    d = managed_workspace(pentest.get("id") or "unscoped")
     d.mkdir(parents=True, exist_ok=True)
     return str(d)
 
@@ -148,7 +160,9 @@ def _is_managed_dir(base: str) -> bool:
     """True only for app-owned workspaces under .pentests/ — guards destructive cleanup so we never
     delete a user's own working dir."""
     try:
-        return str(Path(base).resolve()).startswith(str(DATA_ROOT.resolve()))
+        rp = Path(base).resolve()
+        return any(rp == r.resolve() or r.resolve() in rp.parents
+                   for r in (Path(DATA_ROOT), Path(LEGACY_DATA_ROOT)))
     except OSError:
         return False
 

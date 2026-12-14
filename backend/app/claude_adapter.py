@@ -195,6 +195,11 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
 
     if not isinstance(tool_input, dict):
         return None
+    from . import file_guard
+
+    fv = file_guard.verdict(tool_name, tool_input, cwd=cwd, pentest=_pentest_doc(pentest, pentest_id))
+    if fv and fv[0] == "deny":
+        return fv[1]
     if tool_name == "Bash":
         cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
         if cmd:
@@ -218,7 +223,8 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
 
 
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
-                       pentest_id: str | None = None, shell: str | None = None) -> str | None:
+                       pentest_id: str | None = None, shell: str | None = None,
+                       cwd: str | None = None) -> str | None:
     """Return a human-readable reason to pause, or None to auto-allow. The shared gate for every runtime.
 
     Shell: escalates when EITHER `command_policy.classify` OR the legacy regexes say so (operator-facing
@@ -270,6 +276,11 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
                 reasons.append((2, "a URL whose host/port could not be parsed for the scope check"))
     if hosts:
         reasons.extend(_scope_parts(hosts, doc))
+    from . import file_guard  # native file tools (Read/Write/Edit/…): a path outside the workspace asks
+
+    fv = file_guard.verdict(tool_name, tool_input, cwd=cwd, pentest=doc)
+    if fv:
+        reasons.append((0 if fv[0] == "deny" else 3, fv[1]))
     ordered = [r for _p, r in sorted(reasons, key=lambda pr: pr[0])]
     return "; ".join(dict.fromkeys(ordered)) or None
 
@@ -1051,7 +1062,7 @@ def build_options(
         if hard:  # never asked, never auto-approved (not even in _AUTO_APPROVE sessions)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": f"REFUSED: {hard}"}}
-        reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id,
+        reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd,
                                     shell=_operator_shell.classify_shell_arg(_shell) if _shell else None)
         if not reason or session_id in _AUTO_APPROVE:
             # Explicit allow (not `{}`): agents run whatever they need freely; we escalate ONLY on

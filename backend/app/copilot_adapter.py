@@ -645,8 +645,18 @@ class CopilotAgent:
         cmd = getattr(request, "full_command_text", "") or ""
         # PermissionRequestUrl carries `.url` (copilot/generated/session_events.py) — scope-checked like WebFetch.
         url = str(getattr(request, "url", "") or "") if str(getattr(request, "kind", "")) == "url" else ""
+        kind = str(getattr(request, "kind", "") or "")
+        # File reads / writes (PermissionRequestRead.path / PermissionRequestWrite.file_name, plus
+        # resolved_path when the SDK gives one): confined like the Claude runtime's native file tools.
+        fpath = ""
+        if kind in ("read", "write") and getattr(self, "_sbx", None) is None:  # in-container paths: the
+            # sandbox's own mounts confine those
+            fpath = str(getattr(request, "resolved_path", None) or getattr(request, "path", None)
+                        or getattr(request, "file_name", None) or "")
+        ftool, finp = ("Write" if kind == "write" else "Read"), {"file_path": fpath}
         hard = (hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id) if cmd
-                else hard_deny_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id) if url else None)
+                else hard_deny_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id) if url
+                else hard_deny_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd) if fpath else None)
         if hard:  # never asked, never auto-approved
             return _deny(f"REFUSED: {hard}")
         if cmd:
@@ -655,6 +665,9 @@ class CopilotAgent:
         elif url:
             tool = "WebFetch"
             reason, inp = _escalation_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id), {"url": url}
+        elif fpath:
+            tool, inp = ftool, finp
+            reason = _escalation_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd)
         else:
             tool, reason, inp = "shell", None, {}
         if reason is None or self.session_id in _AUTO_APPROVE:
