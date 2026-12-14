@@ -80,7 +80,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends nodejs npm \
     && rm -rf /var/lib/apt/lists/*
 
 # Claude CLI (npm package @anthropic-ai/claude-code), used by the Claude runtime.
-RUN npm install -g @anthropic-ai/claude-code && npm cache clean --force
+# Newer npm skips install scripts by default, and the package's install script fetches the native binary, so
+# run it explicitly and fail the build if the CLI does not start.
+RUN npm install -g @anthropic-ai/claude-code \
+ && if [ -f "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" ]; then \
+      node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs"; fi \
+ && claude --version \
+ && npm cache clean --force
 
 # ---- NOT VERIFIABLE FROM THIS REPO — uncomment after checking each vendor's current install docs ----------
 # GitHub Copilot CLI (the `copilot` executable the copilot SDK speaks to with --headless --stdio). Its
