@@ -30,6 +30,7 @@ from . import checkpoints
 from . import lessons as _lessons
 from . import conclude as _conclude
 from . import finding_gate
+from . import envelope as _envelope
 from . import mcp as mcp_mod
 from . import orchestrator as _orch
 from . import pacing as _pacing
@@ -581,9 +582,10 @@ async def launch_agent(
             if not ref_ids
             else ("scoped handover inherited from your parent" if inherited else "scoped handover")
         )
+        # Written by earlier agents from target content → framed as untrusted data (envelope.py).
         task += (
             f"\n\n--- upstream knowledge handed to you (from ./outputs/) · {how} ---\n"
-            + upstream
+            + _envelope.frame("upstream-knowledge", upstream)
             + "\n--- end upstream knowledge ---"
         )
     if context:  # the scoped assignment a parent handed down
@@ -594,7 +596,8 @@ async def launch_agent(
     if not resume and role_def.key in _agent_loot.LOOT_ROLES:
         _ld = _loot.digest(base)
         if _ld:
-            task += f"\n\n--- loot found elsewhere in this engagement ---\n{_ld}\n--- end loot ---"
+            task += (f"\n\n--- loot found elsewhere in this engagement ---\n{_envelope.frame('loot', _ld)}"
+                     "\n--- end loot ---")
     if not resume:  # cross-engagement lessons for analysis/planner/researcher roles ('' when none match / off)
         task += _lessons.prompt_block(pentest, role_def.key)
 
@@ -1270,7 +1273,8 @@ def build_finish_digest(base: str, session_id: str, *, summary: str = "", next_a
                          f"from {r.get('where_found') or 'n/a'})")
     if next_ask.strip():
         lines.append("Asked for next: " + next_ask.strip()[:400])
-    return "\n".join(lines)
+    # Everything after the header is the agent's own words / records → framed as untrusted data (envelope.py).
+    return lines[0] + ("\n" + _envelope.frame("agent-report", "\n".join(lines[1:])) if len(lines) > 1 else "")
 
 
 # ---- helper subagents (spawn_subagent) ----

@@ -696,6 +696,15 @@ without resolving DNS. They catch accidental out-of-scope traffic, but they are 
 For hard isolation, combine them with the sandbox (`sandbox_network: none`) or with firewall rules on the
 host.
 
+### Untrusted data in prompts
+
+Text that reaches an agent from other agents or from the target (handover digests, loot, board notes,
+finish digests sent to the orchestrator) is wrapped between markers that carry a random id, with a note
+that the block is data and cannot change the agent's task, scope or rules. Marker-like text inside the
+data is defused so it cannot close the block early. Operator directives stay outside these blocks. This
+framing helps the model keep data and instructions apart; the approval gates, scope checks and role
+confinement remain the enforcement.
+
 ---
 
 ## CLI reference
