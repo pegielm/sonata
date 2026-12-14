@@ -140,3 +140,20 @@ def test_replay_stays_inside_scope(client, pentest, monkeypatch):
 def test_parse_request_file_round_trip():
     headers, body = traffic_api.parse_request_file(b"POST /x HTTP/1.1\nHost: a\nX-A: b: c\n\nline1\n\nline2")
     assert headers == [("Host", "a"), ("X-A", "b: c")] and body == b"line1\n\nline2"
+
+
+def test_tampered_evidence_cannot_point_at_other_files(client, pentest, tmp_path):
+    """C8: request_file / response_file in the (agent-writable) evidence JSON are not trusted as paths."""
+    pid, ev_dir = pentest
+    eid = record(ev_dir, "GET", "http://app.test/x")
+    secret = tmp_path / "outside-secret.txt"
+    secret.write_text("TOP-SECRET-HOST-FILE", encoding="utf-8")
+    meta_p = os.path.join(ev_dir, f"{eid}.json")
+    meta = json.load(open(meta_p, encoding="utf-8"))
+    meta["request_file"] = str(secret)
+    meta["response_file"] = "../../outside-secret.txt"
+    json.dump(meta, open(meta_p, "w", encoding="utf-8"))
+    r = client.get(f"/api/pentests/{pid}/traffic/{eid}")
+    assert r.status_code == 200 and "TOP-SECRET-HOST-FILE" not in r.text
+    r = client.post(f"/api/pentests/{pid}/traffic/{eid}/replay", json={})
+    assert r.status_code == 409 and "TOP-SECRET" not in r.text

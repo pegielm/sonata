@@ -62,3 +62,34 @@ def test_write_data_persists_and_preserves_identity(tmp_path):
     second = store.write_data(base, kind="note", title="My Note", body="v2")
     assert second["id"] == first["id"]
     assert second["created_at"] == first["created_at"]
+
+
+def test_ids_never_become_paths_outside_the_store(tmp_path):
+    """C7: a finding / data id with path separators or `..` is never resolved to a file outside the store."""
+    from app.knowledge import FileStore, safe_id
+
+    base = tmp_path / "ws" / "outputs"
+    base.mkdir(parents=True)
+    victim = tmp_path / "ws" / "victim.md"
+    victim.write_text("---\ntitle: victim\n---\nkeep me\n", encoding="utf-8")
+    ks = FileStore()
+    for bad in ("../victim", "..\\victim", "../../ws/victim", "/etc/passwd", "a/b", ".."):
+        assert not safe_id(bad)
+        assert ks.update_finding(str(base), bad, {"status": "validated"}) is None
+        assert ks.delete_item(str(base), bad) is False
+        assert ks.update_data(str(base), bad, {"body": "x"}) is None
+    assert victim.read_text(encoding="utf-8").endswith("keep me\n")
+    row = ks.write_data(str(base), kind="../../evil", title="t", body="b")  # kind is never a path fragment
+    assert row["kind"] == "note" and (base / "overview" / "notes").is_dir()
+    assert not list(tmp_path.glob("**/evil*"))
+
+
+def test_databody_kind_is_constrained():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schemas import DataBody
+
+    assert DataBody(kind="Endpoint").kind == "endpoint"
+    with pytest.raises(ValidationError):
+        DataBody(kind="../../x")

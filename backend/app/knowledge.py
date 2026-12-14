@@ -72,6 +72,25 @@ def _slug(s: str, cap: int = 60) -> str:
     return (s[:cap].rstrip("-")) or "item"
 
 
+# A knowledge-store id (`finding-<slug>`, `<kind>-<slug>`, evidence ids …): letters, digits, `_` and `-`
+# only — never a path separator or `..`. Ids come from agents and the API, so every lookup that turns an id
+# into a file path checks this first (and `_inside` after resolving).
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,160}$")
+_KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+
+def safe_id(item_id: str | None) -> bool:
+    return bool(_ID_RE.match(item_id or ""))
+
+
+def _inside(p: Path, root: Path) -> bool:
+    try:
+        rp, rr = p.resolve(), root.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return rp == rr or rr in rp.parents
+
+
 def kind_path(kind: str) -> tuple[str, str]:
     """(section, subfolder) for a data kind."""
     return _KIND_PATH.get((kind or "note").lower(), ("overview", ""))
@@ -175,7 +194,9 @@ class FileStore:
         source_role: str | None = None,
         source_session_id: str | None = None,
     ) -> dict:
-        kind = (kind or "note").lower()
+        kind = (kind or "note").strip().lower()
+        if not _KIND_RE.match(kind):
+            kind = "note"  # never a path fragment: the kind becomes part of the file name
         section, subfolder = kind_path(kind)
         item_id = f"{kind}-{_slug(title)}"
         now = _now()
@@ -306,8 +327,10 @@ class FileStore:
         fid = (fid or "").strip()
         d = Path(base) / FINDINGS_DIR
         for cand in (fid, f"finding-{_slug(fid)}" if not fid.startswith("finding-") else fid):
+            if not safe_id(cand):
+                continue  # a raw id with `/`, `\`, `..` … is never turned into a path
             p = d / f"{cand}.md"
-            if p.exists():
+            if p.exists() and _inside(p, d):
                 return p
         target = _slug(fid).replace("finding-", "")
         if d.exists():
@@ -370,6 +393,8 @@ class FileStore:
         hit = self._locate(base, item_id)
         if hit is None:
             # findings live in their own dir
+            if not safe_id(item_id):
+                return False
             fp = Path(base) / FINDINGS_DIR / f"{item_id}.md"
             if fp.exists():
                 fp.unlink()
@@ -596,6 +621,8 @@ class FileStore:
 
     def _locate(self, base: str, item_id: str) -> tuple[Path, tuple[dict, str]] | None:
         # files may live in a kind subfolder, so search recursively within the data sections.
+        if not safe_id(item_id):
+            return None
         for section in _DATA_SECTIONS:
             for p in (Path(base) / section).rglob(f"{item_id}.md"):
                 loaded = _load(p)
@@ -607,6 +634,8 @@ class FileStore:
         hit = self._locate(base, item_id)
         if hit:
             return hit[1][0]
+        if not safe_id(item_id):
+            return None
         fp = Path(base) / FINDINGS_DIR / f"{item_id}.md"
         if fp.exists():
             loaded = _load(fp)

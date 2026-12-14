@@ -312,6 +312,16 @@ class DataBody(BaseModel):
     tags: list[str] | None = None
     status: str | None = None
 
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, v: str) -> str:
+        from .roles import DATA_KINDS  # lazy: roles imports a lot
+
+        k = (v or "note").strip().lower()
+        if k not in DATA_KINDS:
+            raise ValueError(f"unknown data kind {v!r} (one of: {', '.join(DATA_KINDS)})")
+        return k
+
 
 class AssistantBody(BaseModel):
     pentest_id: str | None = None

@@ -72,6 +72,25 @@ def _load_meta(d: Path, eid: str) -> dict | None:
     return meta if isinstance(meta, dict) and meta.get("evidence_id") == eid else None
 
 
+def _evidence_file(d: Path, eid: str, meta: dict, which: str) -> Path | None:
+    """The request/response file of evidence `eid`. The evidence JSON is in an agent-writable directory,
+    so its `request_file` / `response_file` are NOT trusted as paths: only the canonical
+    `<eid>.request.txt` / `<eid>.response.txt` inside the evidence dir is ever read."""
+    canonical = f"{eid}.{which}.txt"
+    name = meta.get(f"{which}_file")
+    if which == "response" and not name:
+        return None  # no response was recorded
+    if name is not None and str(name) != canonical:
+        return None
+    p = d / canonical
+    try:
+        if p.resolve().parent != d.resolve():
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return p
+
+
 def _kind(meta: dict) -> str:
     tool = str(meta.get("tool") or "")
     if tool:
@@ -179,9 +198,11 @@ async def get_exchange(pid: str, eid: str) -> dict:
     meta = _load_meta(d, eid)
     if meta is None:
         raise HTTPException(status_code=404, detail="evidence not found")
-    req, req_cut = _read_text(d / str(meta.get("request_file") or f"{eid}.request.txt"), _REQUEST_TEXT_CAP)
-    resp_name = meta.get("response_file")
-    resp, resp_cut = _read_text(d / str(resp_name), _RESPONSE_TEXT_CAP) if resp_name else ("", False)
+    req_p = _evidence_file(d, eid, meta, "request")
+    req, req_cut = _read_text(req_p, _REQUEST_TEXT_CAP) if req_p else ("", False)
+    resp_p = _evidence_file(d, eid, meta, "response")
+    resp_name = resp_p.name if resp_p else None
+    resp, resp_cut = _read_text(resp_p, _RESPONSE_TEXT_CAP) if resp_p else ("", False)
     return {
         **summarize(meta, _finding_links(_outputs_dir(pentest))),
         "request": req,
@@ -212,9 +233,12 @@ async def replay_exchange(pid: str, eid: str, body: ReplayBody | None = None) ->
     refused = _sandbox.network_refusal(pentest, "http_request")
     if refused:
         raise HTTPException(status_code=409, detail=refused)
+    req_p = _evidence_file(d, eid, meta, "request")
+    if req_p is None:
+        raise HTTPException(status_code=409, detail="request file is not this evidence's own request file")
     try:
-        raw = (d / str(meta["request_file"])).read_bytes()
-    except (OSError, KeyError) as exc:
+        raw = req_p.read_bytes()
+    except OSError as exc:
         raise HTTPException(status_code=409, detail=f"request file unreadable: {exc}") from exc
     recorded, req_body = parse_request_file(raw)
     overrides = {k.strip(): v for k, v in (b.headers or {}).items() if k.strip()}
