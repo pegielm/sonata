@@ -5,6 +5,7 @@ import { toast } from "../toast";
 import { confirm } from "../toast";
 import { APPROVAL_COPY, APPROVAL_KEYS, approvalOn, type ApprovalKey } from "../approvalCopy";
 import { AutonomyControl } from "./AutonomyControl";
+import { INTERNET_RESEARCH_HELP } from "./PentestPolicyFields";
 import { PipelineIdleBanner } from "./RunBanners";
 import { Icon } from "./icons";
 import { Button } from "./ui/Primitives";
@@ -208,6 +209,13 @@ export function RunControls({ pentest, sessions, active }: { pentest: Pentest; s
             checked={!!pentest.orchestrator_mode}
             disabled={orchestratorBusy}
             onChange={(v) => void setOrchestrator(v)}
+          />
+          <Switch
+            label="Allow internet research"
+            hint="Agents may look up CVEs, search the web and read public pages. Never the target."
+            title={INTERNET_RESEARCH_HELP}
+            checked={pentest.allow_internet_research !== false}
+            onChange={(v) => void patchPentestLive(pentest, { allow_internet_research: v }, "internet research")}
           />
           {APPROVAL_KEYS.map((key) => (
             <Switch

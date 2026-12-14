@@ -430,6 +430,17 @@ export interface AppSettings {
   shell_default?: string | null; // the shell in effect as the default (resolved by the backend)
   enabled_shells?: string[] | null; // the shells in effect (resolved: what "auto" expands to)
   notify?: NotifySettings | null; // operator webhook (backend/app/notify.py); the URL itself is never returned
+  research?: ResearchSettings | null; // research tools (backend/app/research.py); keys are never returned
+}
+
+export type SearchProvider = "duckduckgo" | "brave" | "searxng";
+export interface ResearchSettings {
+  search_provider: SearchProvider;
+  cache_ttl_h: number; // CVE lookups are cached locally this many hours (0 = no cache)
+  brave_api_key_set: boolean;
+  nvd_api_key_set: boolean;
+  searxng_url_set: boolean;
+  searxng_url_hint: string; // scheme://host/… of the stored SearXNG URL ("" when none)
 }
 
 export type NotifyEvent = "finding" | "validated" | "approval" | "question";
@@ -578,6 +589,7 @@ export interface Pentest {
   max_validations_per_finding?: number | null; // validation attempts per finding (default 2)
   max_agents_per_role?: Record<string, number> | null; // optional cap of live agents per role
   noise_profile?: NoiseProfile | null; // target pacing for sonata's HTTP tools + shell rate flags (null = off)
+  allow_internet_research?: boolean | null; // cve_lookup / web_search / fetch_page (public internet); null = on
   // Orchestrator mode (backend/app/orchestrator.py): a coordinating agent decides every spawn proposal.
   orchestrator_mode?: boolean | null;
   orchestrator_decision_timeout_s?: number | null; // seconds before an undecided proposal proceeds; 0 = never

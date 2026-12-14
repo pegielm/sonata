@@ -275,7 +275,7 @@ const FIELD_GROUP: Record<string, SummaryGroup> = {
   agents: "pipeline", skeptic: "pipeline", gap_fill: "pipeline",
   autonomy: "autonomy", standing_instructions: "autonomy", auto_approve_risky: "autonomy",
   auto_approve_out_of_scope: "autonomy", auto_answer_questions: "autonomy",
-  http_write_policy: "autonomy", watchdog: "autonomy", stall_timeout_s: "autonomy",
+  http_write_policy: "autonomy", allow_internet_research: "autonomy", watchdog: "autonomy", stall_timeout_s: "autonomy",
   auto_launch_cap: "autonomy", auto_proceed: "autonomy",
   orchestrator_mode: "autonomy", orchestrator_decision_timeout_s: "autonomy", orchestrator_token_budget: "autonomy",
   orchestrator_gates_helpers: "autonomy",

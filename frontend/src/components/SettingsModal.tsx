@@ -39,6 +39,10 @@ import {
 import { Icon } from "./icons";
 import { Badge, Button, EmptyState, IconButton, ModalHeader } from "./ui/Primitives";
 import { LessonsPanel } from "./LessonsPanel";
+import {
+  SEARCH_PROVIDERS, cacheTtlError, providerWarning, researchFormFrom, researchPatch, searxngUrlError,
+  type ResearchForm, type ResearchSecret,
+} from "../researchSettings";
 import { parsePriceRows, priceRows, type PriceRow } from "./pipeline";
 import {
   NOTIFY_EVENTS, NOTIFY_FORMATS, NOTIFY_SEVERITIES, delayError, missingUrl, notifyFormFrom, notifyPatch,
@@ -92,6 +96,7 @@ const TABS = [
   { id: "context", label: "Context", icon: "sliders" },
   { id: "lessons", label: "Lessons", icon: "document" },
   { id: "notifications", label: "Notifications", icon: "send" },
+  { id: "research", label: "Research", icon: "search" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -130,6 +135,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             {tab === "context" && <ContextTab />}
             {tab === "lessons" && <LessonsPanel />}
             {tab === "notifications" && <NotificationsTab />}
+            {tab === "research" && <ResearchTab />}
           </div>
         </div>
       </div>
@@ -1372,6 +1378,109 @@ function NotificationsForm({ stored }: { stored: AppSettings["notify"] }) {
         </Button>
         {dirty && <Button onClick={() => { setForm(notifyFormFrom(stored)); setDirty(false); }} disabled={saving}>Discard</Button>}
         <Button variant="primary" disabled={!dirty || saving || !!urlError || !!delayErr} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** Internet research tools (backend/app/research.py). Edits stay local until saved; stored keys are never shown. */
+function ResearchTab() {
+  const { settings } = useConfig();
+  const stored = settings.research ?? null;
+  return <ResearchSettingsForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function ResearchSettingsForm({ stored }: { stored: AppSettings["research"] }) {
+  const [form, setForm] = useState<ResearchForm>(() => researchFormFrom(stored));
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const uid = useId();
+  const urlError = searxngUrlError(form.searxngUrl);
+  const ttlError = cacheTtlError(form.cacheTtl);
+  const warning = providerWarning(form, stored);
+
+  function edit(patch: Partial<ResearchForm>) {
+    setForm((cur) => ({ ...cur, ...patch }));
+    setDirty(true);
+  }
+  function setClear(key: ResearchSecret, on: boolean) {
+    edit({ clear: { ...form.clear, [key]: on }, [key]: "" } as Partial<ResearchForm>);
+  }
+  async function save() {
+    const patch = researchPatch(form);
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ research: patch }); // the saved settings re-key this form, resetting it
+    setSaving(false);
+    if (ok) {
+      setDirty(false);
+      toast("Research settings saved", "success");
+    }
+  }
+  function secretField(key: ResearchSecret, label: string, isSet: boolean, placeholder: string, help: string, error?: string | null) {
+    return (
+      <div className="modal-option">
+        <label htmlFor={`${uid}-${key}`}>{label}</label>
+        <input
+          id={`${uid}-${key}`}
+          className="ui-input mono nt-url"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={form[key]}
+          disabled={form.clear[key]}
+          placeholder={isSet ? "Stored (type to replace)" : placeholder}
+          aria-invalid={!!error}
+          onChange={(e) => edit({ [key]: e.target.value } as Partial<ResearchForm>)}
+        />
+        {error ? <span className="ui-field-hint error" role="alert">{error}</span> : <p className="modal-help">{help}</p>}
+        {isSet && (
+          <label className="ts-check">
+            <input type="checkbox" checked={form.clear[key]} onChange={(e) => setClear(key, e.target.checked)} />
+            Remove the stored value
+          </label>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <SectionHead title="Research" />
+      <p className="modal-help">
+        Agents can look up CVEs (NVD and the CISA known-exploited catalog), search the web and read public pages.
+        These requests go to the public internet, never to a target: in-scope hosts and private or internal
+        addresses are refused. Queries leave this machine exactly as the agent typed them; a query naming a
+        target or containing loot is refused. Each pentest can switch research off under Autonomy.
+      </p>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-provider`}>Search provider</label>
+        <select id={`${uid}-provider`} className="ui-input" value={form.provider}
+          onChange={(e) => edit({ provider: e.target.value as ResearchForm["provider"] })}>
+          {SEARCH_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+        <p className="modal-help">{SEARCH_PROVIDERS.find((p) => p.value === form.provider)?.hint}</p>
+      </div>
+      {form.provider === "brave" && secretField("braveKey", "Brave Search API key", !!stored?.brave_api_key_set,
+        "BSA…", "Stored encrypted and sent only to Brave Search.")}
+      {form.provider === "searxng" && secretField("searxngUrl", "SearXNG URL", !!stored?.searxng_url_set,
+        stored?.searxng_url_hint || "http://localhost:8888", "Stored encrypted. The instance must allow format=json.", urlError)}
+      {secretField("nvdKey", "NVD API key (optional)", !!stored?.nvd_api_key_set, "Optional",
+        "Raises NVD's rate limit from 5 to 50 requests per 30 seconds. Stored encrypted and sent only to NVD.")}
+      <div className="modal-option">
+        <label htmlFor={`${uid}-ttl`}>CVE cache (hours)</label>
+        <input id={`${uid}-ttl`} className="ui-input nt-delay" inputMode="decimal" value={form.cacheTtl}
+          aria-invalid={!!ttlError} onChange={(e) => edit({ cacheTtl: e.target.value })} />
+        {ttlError
+          ? <span className="ui-field-hint error" role="alert">{ttlError}</span>
+          : <p className="modal-help">CVE answers are kept locally this long, so repeat lookups need no network. 0 turns the cache off.</p>}
+      </div>
+      {warning && <span className="ui-field-hint error" role="note">{warning}</span>}
+      <div className="modal-form-actions">
+        {dirty && <Button onClick={() => { setForm(researchFormFrom(stored)); setDirty(false); }} disabled={saving}>Discard</Button>}
+        <Button variant="primary" disabled={!dirty || saving || !!urlError || !!ttlError} onClick={() => void save()}>
           {saving ? "Saving…" : "Save"}
         </Button>
       </div>

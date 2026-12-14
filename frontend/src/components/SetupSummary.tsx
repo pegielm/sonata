@@ -260,7 +260,7 @@ export function SetupSummary({
         </div>
       ), "Options")}
 
-      {group("autonomy", "Autonomy", ["autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions", "http_write_policy", "watchdog", "auto_proceed", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget", "orchestrator_gates_helpers"], (
+      {group("autonomy", "Autonomy", ["autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions", "http_write_policy", "allow_internet_research", "watchdog", "auto_proceed", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget", "orchestrator_gates_helpers"], (
         <dl className="su-kvs">
           <Row label="Level" fields={["autonomy", "auto_proceed"]} highlighted={highlighted}>{AUTONOMY_LABEL[level] ?? level}</Row>
           {APPROVAL_KEYS.map((key) => {
@@ -281,6 +281,9 @@ export function SetupSummary({
           </Row>
           <Row label="HTTP writes" fields={["http_write_policy"]} highlighted={highlighted}>
             {pentest.http_write_policy === "always-ask" || pentest.http_write_policy === "ask" ? "Always ask" : "Allowed in scope"}
+          </Row>
+          <Row label="Internet research" fields={["allow_internet_research"]} highlighted={highlighted}>
+            {pentest.allow_internet_research === false ? "Off" : "On"}
           </Row>
           <Row label="Watchdog" fields={["watchdog"]} highlighted={highlighted}>
             {pentest.watchdog === true ? "On" : pentest.watchdog === false ? "Off" : "Default"}
