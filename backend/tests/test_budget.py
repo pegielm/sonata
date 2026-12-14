@@ -348,3 +348,14 @@ def test_verdict_tools_are_recording_and_wrap_up_band_is_not_exhausted(pentest):
     assert B.REG.agent_state(sid) != "exhausted"  # wrap-up band: a conclude-fallback turn may still run
     B.REG.observe(sid, 100, 5)
     assert B.REG.agent_state(sid) == "exhausted"
+
+
+def test_purge_pentest_deletes_persisted_usage_doc():
+    from app.db import db
+
+    pid = _pid()
+    db.put("usage", pid, {"tokens": 1})
+    B.REG.pentests[pid] = {"pid": pid}
+    B.purge_pentest(pid)
+    assert pid not in B.REG.pentests
+    assert db.get("usage", pid) is None

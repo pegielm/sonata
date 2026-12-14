@@ -908,6 +908,8 @@ def purge_pentest(pid: str | None) -> None:
     if not pid:
         return
     try:
+        from .db import db
+
         REG.pentests.pop(pid, None)
         for sid in [s for s, v in list(REG.sessions.items()) if (v or {}).get("pid") == pid]:
             REG.sessions.pop(sid, None)
