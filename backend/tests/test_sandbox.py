@@ -225,7 +225,7 @@ def test_spawn_returns_killable_handle_and_kill_targets_process_group(tmp_path):
     ex.kill(proc)  # e.g. the run_shell timeout path
     kill = [c for c in run.calls if c["argv"][1] == "exec"][-1]["argv"]
     assert kill[:3] == ["docker", "exec", "sonata-p1"] and f"{proc.exec_id}.pid" in kill[-1]
-    assert "kill -9 -- -" in kill[-1]
+    assert "kill -KILL -" in kill[-1] and "kill -9 --" not in kill[-1]  # dash rejects `kill -9 -- -pgid`
     assert popen.made[0].killed  # the local docker exec client too
     assert proc.kill_note is None and "restart" not in run.subs()
 

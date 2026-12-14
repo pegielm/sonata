@@ -501,10 +501,13 @@ class DockerExecutor(Executor):
 
     def kill_exec(self, exec_id: str) -> str | None:
         """SIGKILL the exec'd command's process group inside the container. On failure, restart the container
-        (last resort). Returns a note for the tool result when the restart fallback was used."""
+        (last resort). Returns a note for the tool result when the restart fallback was used.
+
+        `kill -KILL -<pgid>`, not `kill -9 -- -<pgid>`: dash (`sh` on Debian / Ubuntu / Kali images) rejects the
+        `--`, so that form silently killed nothing and the liveness check then passed for the same reason."""
         script = (f'f=/tmp/.sonata/{exec_id}.pid; [ -f "$f" ] || exit 0; p=$(cat "$f"); '
-                  'kill -9 -- -"$p" 2>/dev/null; sleep 0.2; '
-                  'if kill -0 -- -"$p" 2>/dev/null; then exit 1; fi; rm -f "$f"; exit 0')
+                  'kill -KILL -"$p" 2>/dev/null; sleep 0.2; '
+                  'if kill -0 -"$p" 2>/dev/null; then exit 1; fi; rm -f "$f"; exit 0')
         try:
             r = self._docker_run(["exec", self.name, "sh", "-c", script], timeout=_KILL_TIMEOUT)
             if r.returncode == 0:

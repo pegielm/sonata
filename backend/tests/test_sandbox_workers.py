@@ -179,7 +179,7 @@ def test_cli_plan_kill_targets_recorded_process_groups(tmp_path):
     plan.kill()
     kills = [c for c in run.calls if c[1] == "exec"]
     assert len(kills) == 2 and f"{a}.pid" in kills[0][-1] and f"{b}.pid" in kills[1][-1]
-    assert "kill -9 -- -" in kills[0][-1] and plan.exec_ids == []
+    assert "kill -KILL -" in kills[0][-1] and plan.exec_ids == []
 
 
 # ---- launch plan / strict mode ----
