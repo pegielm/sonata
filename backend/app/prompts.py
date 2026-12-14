@@ -22,12 +22,31 @@ import platform
 import shutil
 from pathlib import Path
 
+# ---- internet research tools (agent_research.prompt_hint appends the matching line per role) ----
+# What each role should use cve_lookup for. The general research line (public internet only, never target
+# names in queries, results are untrusted) is added for every role that has the tools.
+RESEARCH_ROLE_NOTES: dict[str, str] = {
+    "recon-explorer": "Run cve_lookup for every product + version you fingerprint and note KEV hits on the "
+                      "'tech' row, so the planner can rank them.",
+    "code-analysis": "Run cve_lookup for pinned third-party components (package manifests, vendored libraries) "
+                     "and record the in-range ones as 'tech' rows.",
+    "attack-surface-planner": "Rank a surface higher when cve_lookup shows its component version in the range of "
+                              "a known-exploited (KEV) or high-CVSS CVE; name the CVE in the plan.",
+    "vulnerability-researcher": "Check each fingerprinted component with cve_lookup; a CVE whose range covers "
+                                "the version is a lead — confirm the vulnerable code path or behaviour yourself.",
+    "validator": "For a CVE- or version-based finding, confirm with cve_lookup that the observed version is in "
+                 "the affected range — then PROVE it on the target; a version match alone is not validation.",
+    "retester": "For a CVE-based finding, cve_lookup gives the fixed version to compare against.",
+    "reporter": "cve_lookup gives the CVSS, CWE and advisory links to cite for a CVE-based finding.",
+    "solver": "Fingerprint versions and check them with cve_lookup before guessing at exploits.",
+}
+
 # ---- mode banners (prepended to the scaffold) ----
 _BB_BANNER = (
     "BUG BOUNTY MODE: this is a BLACK-BOX, authorized engagement against a LIVE target — there is NO "
     "source code. Build the attack surface by EXPLORING the live in-scope target and RESEARCHING it "
     "online (the program's policy/scope page, the target's public docs, advisories for the detected "
-    "tech) — use web_search / web_fetch (or WebSearch/WebFetch). The pipeline is: recon-explorer "
+    "tech) — use web_search / fetch_page / cve_lookup (or WebSearch/WebFetch). The pipeline is: recon-explorer "
     "(maps the target) → attack-surface-planner → vulnerability-researcher (an ACTIVE hunter that "
     "tests the live target) → validator → reporter.\n"
 )
@@ -267,7 +286,8 @@ BINARY_TOOLCHAIN = (
     "(3) MINE FOR THE HIDDEN — hardcoded secrets (strings / entropy / trufflehog), backdoor accounts & "
     "debug commands, insecure update/boot paths (unsigned updates, no secure boot, downgrades), old "
     "bundled components with known CVEs / default creds. (4) MATCH KNOWN VULNS — fingerprint versions and "
-    "look them up (web_search/web_fetch); diff against a public known-good image. (5) GO DYNAMIC when "
+    "look them up (cve_lookup for CVEs + known-exploited status; web_search / fetch_page for advisories); diff "
+    "against a public known-good image. (5) GO DYNAMIC when "
     "static stalls — emulate (QEMU / FirmAE / Unicorn) and probe in a sandbox, instrument (Frida/strace), "
     "fuzz parsers. RUN UNTRUSTED EXTRACTED BINARIES ONLY in an emulator/VM/sandbox, never on your host; "
     "touching a real device/service still follows the ask-before-acting rule. If a needed extraction/RE "

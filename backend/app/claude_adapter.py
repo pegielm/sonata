@@ -301,6 +301,17 @@ def role_max_turns(role_def: Any, pentest: dict | None = None) -> int | None:
     return None  # no default cap — SDK max_turns=None runs until the task is done (or a budget stops it)
 
 
+def _disallowed_tools(role_def: Role, pentest_id: str | None) -> list[str]:
+    """The role's structural no_tools, plus Claude's built-in WebSearch when the pentest switched internet
+    research off (the platform's own research tools refuse in that case too)."""
+    out = list(role_def.no_tools or [])
+    from . import research as _research  # lazy
+
+    if not _research.enabled_for(_pentest_doc(None, pentest_id)) and "WebSearch" not in out:
+        out.append("WebSearch")
+    return out
+
+
 def build_options(
     session_id: str,
     publish: Publish,
@@ -890,6 +901,10 @@ def build_options(
                                      publish=publish, exec_out=exec_out):
         tools.append(_xt)
         allowed.append(_xn)
+    from . import agent_research as _ares  # cve_lookup / web_search / fetch_page (public internet; role-gated)
+    for _rt, _rn in _ares.claude_tools(session_id=session_id, pentest_id=pentest_id, role_def=role_def):
+        tools.append(_rt)
+        allowed.append(_rn)
     from . import agent_subagent as _asub  # spawn_subagent helper (every acting role + the overseer)
     for _st, _sn in _asub.claude_tools(session_id=session_id, pentest_id=pentest_id, role_def=role_def,
                                        kind="overseer" if overseer_controls is not None else None):
@@ -1054,7 +1069,7 @@ def build_options(
         **({"resume": resume} if resume else {}),  # CONTINUE a prior SDK session in-place
         **({"effort": effort} if effort else {}),  # reasoning effort — sent only when set
 
-        disallowed_tools=role_def.no_tools,  # e.g. researcher = no Bash/Write (static-only, structural)
+        disallowed_tools=_disallowed_tools(role_def, pentest_id),  # role no_tools (+ WebSearch if research is off)
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])],
                "PostToolUse": [HookMatcher(matcher=None, hooks=[post_tool])]},
         max_turns=max_turns if (isinstance(max_turns, int) and max_turns > 0) else None,

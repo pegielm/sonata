@@ -985,7 +985,7 @@ def stop_sync(pentest: dict | None, pentest_id: str) -> bool:
 # Own-loop work tools whose path argument is checked (None = no path argument; confined via the cwd).
 OWN_LOOP_FILE_TOOLS: dict[str, str | None] = {"read_file": "path", "grep": "path", "edit_file": "path",
                                               "write_file": "path", "list_dir": "path", "glob": None}
-OWN_LOOP_NET_TOOLS = ("web_fetch", "web_search", "http_request")
+OWN_LOOP_NET_TOOLS = ("web_fetch", "web_search", "http_request", "cve_lookup", "fetch_page")
 BROWSER_REFUSAL = ("REFUSED: the browser tool is not available in sandbox mode yet — the headless browser would "
                    "run in the sonata backend on the HOST, outside this pentest's Docker container. Use "
                    "http_request, or curl / a python script via run_shell (which runs inside the container).")

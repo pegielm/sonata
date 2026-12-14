@@ -94,6 +94,8 @@ class PentestBody(BaseModel):
     noise_profile: Literal["off", "quiet", "balanced", "aggressive"] = Field(
         default="off", description="Target pacing: off | quiet | balanced | aggressive (rate limit + back-off "
         "for sonata's HTTP tools, rate flags in shell agents' prompts).")
+    allow_internet_research: bool = Field(default=True, description="Let agents use the public-internet research "
+                                          "tools (cve_lookup, web_search, fetch_page). Never contacts targets.")
     http_write_policy: Literal["ask", "in-scope", "always-ask"] | None = Field(
         default=None, description="Policy for POST/PUT/PATCH in assisted/autonomous.")
     watchdog: bool | None = Field(default=None, description="Nudge/auto-complete stalled stages (None = on "
@@ -221,6 +223,9 @@ class SettingsBody(BaseModel):
     # notify.py: operator webhook {enabled, url, format, min_severity, events, delay_s}. A missing / null url
     # keeps the stored one, "" clears it. Validated in notify.merge_update (422 on a bad value).
     notify: dict | None = None
+    # research.py: {search_provider, brave_api_key, searxng_url, nvd_api_key, cache_ttl_h}. A missing / null key
+    # or URL keeps the stored one, "" clears it. Validated in research.merge_update (422 on a bad value).
+    research: dict | None = None
 
     @field_validator("agent_shells")
     @classmethod

@@ -213,8 +213,9 @@ ROLES: dict[str, Role] = {
             "the 'ADVANCING THE PIPELINE' instruction below for whether to ask the operator first.\n"
             "Use curl via your shell tool (Bash or run_shell) or the `http_request` tool. Do NOT exploit or confirm "
             "vulnerabilities — that is the hunter's job; capture risky spots as 'surface' rows. RESEARCH ONLINE "
-            "(web_search / web_fetch, or WebSearch) only for a public product or program — its policy/scope page, "
-            "public docs, advisories for detected versions — never for a private lab or local instance. If the "
+            "(web_search / fetch_page / cve_lookup, or WebSearch) only for a public product or program — its "
+            "policy/scope page, public docs, advisories for detected versions — never for a private lab or local "
+            "instance. If the "
             "target ships a downloadable app/firmware, pull it and map it (toolchain below). Treat the target as a "
             "black box: do not read the platform's own files (outputs/transcript.jsonl, logs under outputs/work/).\n"
             + BINARY_TOOLCHAIN

@@ -918,6 +918,10 @@ class CursorAgent:
             extra = await agent_extra.bridge_dispatch(self, tool, args)
             if extra is not None:
                 return extra
+            from . import agent_research  # cve_lookup / web_search / fetch_page (public internet; role-gated)
+            rres = await agent_research.bridge_dispatch(self, tool, args)
+            if rres is not None:
+                return rres
             from . import agent_subagent  # spawn_subagent helper (shared with every runtime)
             sub = await agent_subagent.bridge_dispatch(self, tool, args)
             if sub is not None:

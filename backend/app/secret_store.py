@@ -334,9 +334,17 @@ def _secret_paths(collection: str, doc: dict) -> list[tuple[str, ...]]:
             if isinstance(d, dict):
                 out.extend((field, k) for k, v in d.items() if isinstance(v, str))
         return out
-    if collection == "settings":  # the notification webhook URL (notify.py) carries its token in the path
-        n = doc.get("notify")
-        return [("notify", "url")] if isinstance(n, dict) and isinstance(n.get("url"), str) and n["url"] else []
+    if collection == "settings":
+        paths: list[tuple[str, ...]] = []
+        n = doc.get("notify")  # the notification webhook URL (notify.py) carries its token in the path
+        if isinstance(n, dict) and isinstance(n.get("url"), str) and n["url"]:
+            paths.append(("notify", "url"))
+        r = doc.get("research")  # research API keys + the SearXNG URL (research.py)
+        if isinstance(r, dict):
+            for k in ("brave_api_key", "nvd_api_key", "searxng_url"):
+                if isinstance(r.get(k), str) and r[k]:
+                    paths.append(("research", k))
+        return paths
     return []
 
 

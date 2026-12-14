@@ -1622,34 +1622,6 @@ class OpenAIAgent:
             self._full_output = body  # provenance gets the whole page, not just the _WEB_CAP the model sees
             return f"GET {url} -> {r.status_code} ({len(body)} chars)\n{body[:_WEB_CAP]}"
 
-        async def web_search(a: dict) -> str:
-            q = str(a.get("query", "")).strip()
-            if not q:
-                return "ERROR: empty query"
-            # Best-effort, no-key search via DuckDuckGo's HTML endpoint. Scraped endpoints are fragile, so this
-            # degrades GRACEFULLY: on any failure it tells the agent to fall back to web_fetch on known URLs.
-            ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                  "Chrome/120.0 Safari/537.36")
-            try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=20) as cl:
-                    r = await cl.get("https://html.duckduckgo.com/html/", params={"q": q},
-                                     headers={"User-Agent": ua})
-                pairs = re.findall(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', r.text, re.S)
-                from urllib.parse import unquote
-
-                out = []
-                for href, title in pairs[:8]:
-                    m = re.search(r"uddg=([^&]+)", href)  # DDG wraps results in a redirect
-                    link = unquote(m.group(1)) if m else href
-                    out.append(f"- {_html_to_text(title)}\n  {link}")
-            except Exception as exc:  # noqa: BLE001
-                return (f"web_search failed ({type(exc).__name__}: {exc}). Fall back to web_fetch on URLs you "
-                        "already know (the program/scope page, the target's docs site).")
-            if not out:
-                return ("web_search returned no parseable results (the endpoint may be rate-limited or its "
-                        "markup changed). Fall back to web_fetch on known URLs, or try a more specific query.")
-            return f"search results for: {q}\n" + "\n".join(out)
-
         async def _do_shell(cmd: str, timeout: int, *, shell_kind: str) -> str:
             label = "run_powershell" if shell_kind == "powershell" else "run_shell"
             ex0 = _sandbox.executor_for(self.pentest_id)
@@ -1903,8 +1875,8 @@ class OpenAIAgent:
         H["glob"] = glob_files
         if "WebFetch" not in no:  # the coordinator is denied web (it coordinates; solvers do the testing)
             tools.append(_fn("web_fetch", "Fetch a URL over HTTP(S) and return its text (HTML is reduced to "
-                             "readable text). Use for online research — program/scope pages, target docs, "
-                             "advisories. Read-only GET.", {"url": {"type": "string"}}, ["url"]))
+                             "readable text). Read-only GET — scope-checked like http_request. For public "
+                             "research (advisories, docs, write-ups) prefer fetch_page.", {"url": {"type": "string"}}, ["url"]))
             H["web_fetch"] = web_fetch
         if agent_http.granted(rd):  # roles that already have web_fetch or run_shell
             async def http_request(a: dict) -> str:
@@ -1965,11 +1937,8 @@ class OpenAIAgent:
         _agent_subagent.register_openai(self, tools, H)
         from . import agent_setup as _agent_setup  # guided-setup tools (role 'setup' only; no shell/web)
         _agent_setup.register_openai(self, tools, H)
-        if "WebSearch" not in no:
-            tools.append(_fn("web_search", "Search the web (DuckDuckGo) and return result titles + links. "
-                             "Best-effort; if it returns nothing, fetch known URLs with web_fetch instead.",
-                             {"query": {"type": "string"}}, ["query"]))
-            H["web_search"] = web_search
+        from . import agent_research as _agent_research  # cve_lookup / web_search / fetch_page (public internet)
+        _agent_research.register_openai(self, tools, H)
         if "Bash" not in no:  # static-only roles (researcher) don't get a shell
             _enabled_shells = _operator_shell.enabled_shells()
             _shell_props: dict = {

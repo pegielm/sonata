@@ -24,6 +24,8 @@ from . import board
 from . import loot as _loot
 from . import agent_loot as _agent_loot
 from . import agent_extra as _agent_extra
+from . import agent_research as _agent_research
+from . import research as _research
 from . import autonomy as _autonomy
 from . import budget as _budget
 from . import checkpoints
@@ -551,6 +553,8 @@ async def launch_agent(
         + (system_prompt or role_def.prompt)
         + prompts.phase_gate(role_def, pentest)
         + _agent_extra.prompt_hints(role_def, runtime)  # one line per granted browser / propose_lesson tool
+        + (_agent_research.prompt_hint(role_def, runtime)  # cve_lookup / web_search / fetch_page
+           if _research.enabled_for(pentest) else "")
         + _pacing.prompt_block(pentest, role_def)  # noise profile rate flags ('' when off or no shell)
         + prompts.autonomy_note(_autonomy.level(pentest), pentest.get("standing_instructions"))  # '' if supervised
     )
