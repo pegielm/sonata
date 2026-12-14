@@ -6,7 +6,9 @@ token (auth.py) is the real guard; this module is the defence in depth every net
 BEFORE anything is sent:
 
   * :func:`self_reason` — the destination is this backend (any loopback alias / unspecified address /
-    ``host.docker.internal`` / the bind address, on the backend or bridge port). Refused regardless of scope:
+    ``host.docker.internal`` / the bind address — and, when the backend listens on a wildcard address, any
+    address of this machine, e.g. the docker0 gateway a container sees — on the backend or bridge port).
+    Refused regardless of scope:
     an engagement scope that lists ``localhost`` does not make sonata a target.
   * :func:`undefined_scope_reason` — when the engagement scope is NOT defined, loopback and link-local
     (169.254.0.0/16, fe80::/10 — cloud metadata lives there) destinations are refused too: without a scope
@@ -99,6 +101,22 @@ def _bind_host() -> str:
         return ""
 
 
+def is_local_address(host: str | None) -> bool:
+    """True when `host` is an IP address assigned to THIS machine (it can be bound locally)."""
+    ip = _ip(_clean(host))
+    if ip is None:
+        return False
+    if ip.is_loopback or ip.is_unspecified:
+        return True
+    fam = socket.AF_INET if ip.version == 4 else socket.AF_INET6
+    try:
+        with socket.socket(fam, socket.SOCK_STREAM) as s:
+            s.bind((str(ip), 0))
+        return True
+    except OSError:
+        return False
+
+
 def _resolves_to_self(host: str, port: int) -> bool:
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
@@ -108,6 +126,8 @@ def _resolves_to_self(host: str, port: int) -> bool:
     for info in infos:
         addr = _clean(str(info[4][0]))
         if is_loopback(addr) or (bind and addr == bind):
+            return True
+        if bind in ("0.0.0.0", "::") and is_local_address(addr):
             return True
     return False
 
@@ -124,6 +144,8 @@ def is_self(host: str | None, port: int | None, *, resolve: bool = True) -> bool
     bind = _bind_host()
     if bind and not is_loopback(bind) and bind not in ("0.0.0.0", "::") and h == bind:
         return True
+    if bind in ("0.0.0.0", "::") and _ip(h) is not None and is_local_address(h):
+        return True  # a wildcard-bound backend answers on every address of this machine
     if resolve and _ip(h) is None:
         return _resolves_to_self(h, port)
     return False

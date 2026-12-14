@@ -4,6 +4,8 @@
        {mode, strict, available, reason,
         container: {name, state: "absent"|"running"|"exited", image, network, started_at},
         workers: [{session_id, runtime, containerized, note}]}      (live workers only)
+  GET  /api/sandbox/backends[?refresh=true]
+       {host_os, container_cli, backends: [{id: "off"|"docker", label, available, reason}]}
   POST /api/pentests/{pid}/sandbox/stop[?force=true]
        stop + remove the container; 409 while agents of this pentest are running unless force=true
        (a forced stop leaves containerized workers without their container — their next command fails closed).
@@ -47,6 +49,11 @@ def status_sync(pentest: dict, pid: str) -> dict:
         "container": container,
         "workers": sandbox.workers_for(pid, _live_sessions(pid)),
     }
+
+
+@router.get("/api/sandbox/backends")
+async def sandbox_backends(refresh: bool = False) -> dict:
+    return await asyncio.to_thread(sandbox.backends, refresh=refresh)
 
 
 @router.get("/api/pentests/{pid}/sandbox")

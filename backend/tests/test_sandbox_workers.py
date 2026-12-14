@@ -66,7 +66,10 @@ def _home(tmp_path):
 
 
 @pytest.fixture
-def pentest(tmp_path):
+def pentest(tmp_path, monkeypatch):
+    # The Linux-engine tool-bridge limit (codex/cursor not containerizable with a loopback-bound backend on a
+    # Linux host) is covered in test_isolation_choice; here the adapters' container path is tested on any OS.
+    monkeypatch.setattr(sandbox, "_backend_loopback_only", lambda: False)
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
     PENTESTS["sbw"] = {"id": "sbw", "working_dir": str(ws), "sandbox": "docker"}

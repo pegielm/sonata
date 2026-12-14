@@ -319,6 +319,9 @@ def _weakenings(pentest: dict, patch: dict) -> list[str]:
         out.append(f"sandbox: {pentest.get('sandbox')} -> off")
     if changed("sandbox_network") and patch["sandbox_network"] == "host":
         out.append(f"sandbox_network: {pentest.get('sandbox_network') or 'bridge'} -> host")
+    elif (changed("sandbox_network") and pentest.get("sandbox_network") == "none"
+          and patch["sandbox_network"] != "none"):
+        out.append(f"sandbox_network: none -> {patch['sandbox_network'] or 'bridge'}")
     for k in ("sandbox_strict", "sandbox_readonly_root"):
         if changed(k) and pentest.get(k) and not patch[k]:
             out.append(f"{k}: on -> off")

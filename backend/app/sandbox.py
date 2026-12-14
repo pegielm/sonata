@@ -207,8 +207,33 @@ _AVAIL: dict[str, Any] = {"ok": None, "at": 0.0, "detail": ""}
 _AVAIL_LOCK = threading.Lock()
 
 
+def container_cli() -> str:
+    """The container CLI sonata drives: `docker` (default) or `$SONATA_CONTAINER_CLI` (e.g. `podman`, whose CLI
+    accepts the same run/exec/inspect/rm flags). Always the CLI of the OS sonata itself runs on: a Windows
+    backend uses Docker for Windows, a Linux backend (also one started inside WSL) uses that Linux's engine —
+    sonata never bridges to another OS's daemon."""
+    return (os.environ.get("SONATA_CONTAINER_CLI") or "").strip() or "docker"
+
+
+def host_os() -> str:
+    """'windows' | 'linux' | 'macos' | the raw platform — what the UI shows next to the isolation choice."""
+    if os.name == "nt":
+        return "windows"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    return "macos" if sys.platform == "darwin" else sys.platform
+
+
 def _docker_bin() -> str | None:
-    return shutil.which("docker")
+    return shutil.which(container_cli())
+
+
+def _missing_cli_detail() -> str:
+    cli = container_cli()
+    if os.name == "nt":
+        return (f"the `{cli}` CLI is not on PATH of this Windows host — sonata uses the Docker of the OS it runs "
+                "on (install Docker Desktop), or start sonata inside WSL/Linux to use the Docker engine there")
+    return f"the `{cli}` CLI is not on PATH"
 
 
 def available(run: Runner | None = None, *, docker: str | None = None, refresh: bool = False) -> bool:
@@ -222,7 +247,7 @@ def available(run: Runner | None = None, *, docker: str | None = None, refresh: 
             return False
         docker = docker or _docker_bin()
         if docker is None:
-            _AVAIL.update(ok=False, at=time.monotonic(), detail="the `docker` CLI is not on PATH")
+            _AVAIL.update(ok=False, at=time.monotonic(), detail=_missing_cli_detail())
             return False
         try:
             r = (run or subprocess.run)([docker, "version", "--format", "{{.Server.Version}}"],
@@ -330,7 +355,7 @@ class DockerExecutor(Executor):
     def _bin(self) -> str:
         d = self._docker or _docker_bin()
         if not d:
-            raise SandboxError(self._unavailable_msg("the `docker` CLI is not on PATH"))
+            raise SandboxError(self._unavailable_msg(_missing_cli_detail()))
         return d
 
     def _unavailable_msg(self, why: str) -> str:
@@ -798,6 +823,19 @@ def bridge_host(network: str) -> str:
     return "127.0.0.1" if network == "host" else "host.docker.internal"
 
 
+# Runtimes whose platform tools go through sonata's HTTP tool bridge (a helper script POSTs to the backend).
+BRIDGE_RUNTIMES = ("codex", "cursor")
+
+
+def _backend_loopback_only() -> bool:
+    try:
+        from . import auth
+
+        return bool(auth.is_loopback_host(auth._S.host))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _inside(path: str | None, root: str) -> bool:
     if not path:
         return True
@@ -824,6 +862,14 @@ def _not_containerizable(pentest: dict, runtime: str, cwd: str | None,
 
     if cwd and not _inside(cwd, _data_dir(pentest)):
         return "its working directory is outside the mounted pentest workspace"
+    if (runtime in BRIDGE_RUNTIMES and network_of(pentest) == "bridge" and sys.platform.startswith("linux")
+            and _backend_loopback_only()):
+        # A Linux Docker engine maps host.docker.internal to the docker0 gateway, which does NOT reach a backend
+        # bound to 127.0.0.1 (Docker Desktop forwards it; the Linux engine does not). Said up front instead of a
+        # worker whose every platform tool call fails.
+        return ("its tool bridge cannot reach sonata from the container: on a Linux Docker engine "
+                "host.docker.internal does not reach a backend bound to 127.0.0.1 (use sandbox_network='host', "
+                "or the claude / copilot runtimes, which need no bridge)")
     return None
 
 
@@ -974,6 +1020,17 @@ def status_executor(pentest: dict | None, pentest_id: str) -> DockerExecutor:
             return e
     p = pentest or {}
     return DockerExecutor(pentest_id, os.getcwd(), image=p.get("sandbox_image"), network=p.get("sandbox_network"))
+
+
+def backends(*, refresh: bool = False) -> dict:
+    """GET /api/sandbox/backends: the isolation choices with availability (the UI greys out an unavailable one
+    and shows the reason) and the backend's OS (on Windows the UI offers the agent-shell choice, WSL included,
+    next to Host)."""
+    ok = available(refresh=refresh)
+    return {"host_os": host_os(), "container_cli": container_cli(), "backends": [
+        {"id": "off", "label": "Host", "available": True, "reason": ""},
+        {"id": "docker", "label": "Docker", "available": bool(ok), "reason": "" if ok else unavailable_reason()},
+    ]}
 
 
 def stop_sync(pentest: dict | None, pentest_id: str) -> bool:
