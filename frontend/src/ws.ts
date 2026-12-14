@@ -325,6 +325,7 @@ export interface PentestInput {
   targets?: string[]; // every in-scope application (target_address stays the primary)
   max_turns?: number; // per-turn step cap for pipeline agents; absent = per-role default
   http_write_policy?: "ask" | "in-scope" | "always-ask"; // assisted/autonomous POST/PUT/PATCH; absent = "in-scope"
+  noise_profile?: "off" | "quiet" | "balanced" | "aggressive"; // target pacing; absent = "off"
   auto_approve_out_of_scope?: boolean; // auto-approve out-of-scope destinations (independent of risky)
   auto_answer_questions?: boolean; // answer agents' questions automatically; absent = on at autonomous only
   access_notes?: string;
@@ -383,7 +384,7 @@ const PENTEST_FIELDS = [
   "target_start_cmd", "target_stop_cmd", "target_cwd", "target_health_url", "target_health_tcp", "target_ready_timeout",
   "target_env", "skeptic", "max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget",
   "time_budget_min", "autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope",
-  "auto_answer_questions", "http_write_policy", "watchdog", "gap_fill", "stall_timeout_s", "auto_launch_cap",
+  "auto_answer_questions", "http_write_policy", "noise_profile", "watchdog", "gap_fill", "stall_timeout_s", "auto_launch_cap",
   "sandbox_strict", "max_validators_per_parent", "max_validations_per_finding", "max_agents_per_role", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget",
   "orchestrator_gates_helpers", "helper_token_budget", "helper_max_steps", "helper_max_active", "helper_max_total",
   "status",

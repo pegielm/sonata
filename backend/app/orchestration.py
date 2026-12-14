@@ -32,6 +32,7 @@ from . import conclude as _conclude
 from . import finding_gate
 from . import mcp as mcp_mod
 from . import orchestrator as _orch
+from . import pacing as _pacing
 from . import resume_store
 from . import sandbox as _sandbox
 from . import skeptic as _skeptic
@@ -549,6 +550,7 @@ async def launch_agent(
         + (system_prompt or role_def.prompt)
         + prompts.phase_gate(role_def, pentest)
         + _agent_extra.prompt_hints(role_def, runtime)  # one line per granted browser / propose_lesson tool
+        + _pacing.prompt_block(pentest, role_def)  # noise profile rate flags ('' when off or no shell)
         + prompts.autonomy_note(_autonomy.level(pentest), pentest.get("standing_instructions"))  # '' if supervised
     )
     task = task_override or role_def.task

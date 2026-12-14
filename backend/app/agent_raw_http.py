@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
+from . import pacing as _pacing
 from . import raw_http_tool
 from . import scope as _scope
 from .agent_http import evidence_dir
@@ -222,7 +223,11 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
     verify = a.get("verify_tls")
     verify = verify if isinstance(verify, bool) else str(verify).strip().lower() in ("1", "true", "yes")
 
-    res = await raw_http_tool.raw_request(
-        host=host, port=eff_port, tls=eff_tls, raw=str(raw), sni=(a.get("sni") or None),
-        verify_tls=verify, read_timeout=rt, scope=sc, evidence_dir=evidence_dir(cwd))
-    return res.for_model()
+    async with _pacing.paced(pentest, f"{host}:{eff_port}") as pace:  # noise profile (no-op when off)
+        res = await raw_http_tool.raw_request(
+            host=host, port=eff_port, tls=eff_tls, raw=str(raw), sni=(a.get("sni") or None),
+            verify_tls=verify, read_timeout=rt, scope=sc, evidence_dir=evidence_dir(cwd))
+        if pace.active:
+            pace.observe(res.first_status)
+    out = res.for_model()
+    return f"{out}\n{pace.note}" if pace.note else out

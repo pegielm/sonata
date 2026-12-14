@@ -281,7 +281,7 @@ const FIELD_GROUP: Record<string, SummaryGroup> = {
   orchestrator_gates_helpers: "autonomy",
   helper_token_budget: "limits", helper_max_steps: "limits", helper_max_active: "limits", helper_max_total: "limits",
   max_agents: "limits", max_spawn_depth: "limits", max_concurrent: "limits", spawn_delay_s: "limits", token_budget: "limits",
-  agent_token_budget: "limits", time_budget_min: "limits", max_turns: "limits",
+  agent_token_budget: "limits", time_budget_min: "limits", max_turns: "limits", noise_profile: "limits",
   sandbox: "isolation", sandbox_image: "isolation", sandbox_network: "isolation", sandbox_strict: "isolation",
   sandbox_readonly_root: "isolation",
   target_start_cmd: "target", target_stop_cmd: "target", target_cwd: "target", target_health_url: "target",

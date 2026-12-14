@@ -91,6 +91,9 @@ class PentestBody(BaseModel):
                                         "(auto-approve requests escalated ONLY for these).")
     auto_answer_questions: bool | None = Field(default=None, description="Answer agents' ask_user questions "
                                                "automatically (None = on at the autonomous level only).")
+    noise_profile: Literal["off", "quiet", "balanced", "aggressive"] = Field(
+        default="off", description="Target pacing: off | quiet | balanced | aggressive (rate limit + back-off "
+        "for sonata's HTTP tools, rate flags in shell agents' prompts).")
     http_write_policy: Literal["ask", "in-scope", "always-ask"] | None = Field(
         default=None, description="Policy for POST/PUT/PATCH in assisted/autonomous.")
     watchdog: bool | None = Field(default=None, description="Nudge/auto-complete stalled stages (None = on "

@@ -563,6 +563,7 @@ export interface Pentest {
   max_validators_per_parent?: number | null; // validators one researcher may start (default 2)
   max_validations_per_finding?: number | null; // validation attempts per finding (default 2)
   max_agents_per_role?: Record<string, number> | null; // optional cap of live agents per role
+  noise_profile?: NoiseProfile | null; // target pacing for sonata's HTTP tools + shell rate flags (null = off)
   // Orchestrator mode (backend/app/orchestrator.py): a coordinating agent decides every spawn proposal.
   orchestrator_mode?: boolean | null;
   orchestrator_decision_timeout_s?: number | null; // seconds before an undecided proposal proceeds; 0 = never
@@ -793,3 +794,6 @@ export interface RetestResult {
   launched: { id: string; name?: string | null; role?: string | null; finding_id: string }[];
   skipped: { finding_id: string; reason: string }[];
 }
+
+/** Target pacing profile (backend/app/pacing.py). "off" sends at full speed. */
+export type NoiseProfile = "off" | "quiet" | "balanced" | "aggressive";

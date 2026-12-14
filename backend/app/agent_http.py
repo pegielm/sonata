@@ -18,6 +18,7 @@ import os
 from typing import Any, Awaitable, Callable
 
 from . import http_tool
+from . import pacing as _pacing
 from . import scope as _scope
 from .claude_adapter import _AUTO_APPROVE, _escalation_reason, _pentest_doc
 
@@ -137,7 +138,11 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
         ep = _scope.endpoint_from_url(url)
         if ep is not None and ep.port is not None and sc.is_defined and not sc.evaluate(ep).ok:
             sc = sc.widen(ep.host, ep.port)
-    res = await http_tool.http_request(method=method, url=url, headers=_headers(a.get("headers")), body=body,
-                                       follow_redirects=follow, scope=sc, evidence_dir=evidence_dir(cwd),
-                                       verify_tls=verify_tls, transport=transport)
-    return res.for_model()
+    async with _pacing.paced(pentest, url) as pace:  # the pentest's noise profile (no-op when off)
+        res = await http_tool.http_request(method=method, url=url, headers=_headers(a.get("headers")), body=body,
+                                           follow_redirects=follow, scope=sc, evidence_dir=evidence_dir(cwd),
+                                           verify_tls=verify_tls, transport=transport)
+        if pace.active:
+            pace.observe(res.status, res.header("retry-after"))
+    out = res.for_model()
+    return f"{out}\n{pace.note}" if pace.note else out

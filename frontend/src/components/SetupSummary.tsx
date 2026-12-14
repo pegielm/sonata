@@ -110,6 +110,7 @@ export function SetupSummary({
   )
     .filter(([, , v]) => v !== null && v !== undefined)
     .map(([label, field, v, unit = "", tokens]) => [label, field, `${tokens ? formatTokens(v) : v}${unit}`]);
+  if (pentest.noise_profile && pentest.noise_profile !== "off") limits.push(["Noise profile", "noise_profile", pentest.noise_profile]);
   const health = pentest.target_health_url || pentest.target_health_tcp;
 
   function group(key: SummaryGroup, title: string, fields: string[], body: ReactNode, editLabel = "Edit") {
@@ -305,7 +306,7 @@ export function SetupSummary({
         </dl>
       ))}
 
-      {group("limits", "Limits", ["max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget", "time_budget_min", "max_turns", "helper_max_active", "helper_max_total", "helper_max_steps", "helper_token_budget"], (
+      {group("limits", "Limits", ["max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget", "time_budget_min", "max_turns", "helper_max_active", "helper_max_total", "helper_max_steps", "helper_token_budget", "noise_profile"], (
         limits.length ? (
           <dl className="su-kvs">
             {limits.map(([label, field, value]) => (

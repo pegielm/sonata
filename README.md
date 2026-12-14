@@ -561,6 +561,19 @@ Budgets are optional and unlimited by default. The available limits are:
 Agents are told to wrap up when they reach 85 % of a budget. The Overview shows usage and an estimated
 cost.
 
+**Target noise profile** (`noise_profile`: `off` (default), `quiet`, `balanced` or `aggressive`) paces the
+traffic sonata sends itself (`http_request`, `raw_http_request` and replays):
+
+| Profile | Requests per second per host | In flight per host | Back-off after 429/503 (max) |
+|---|---|---|---|
+| `quiet` | about 1 | 1 | 10 s, doubling (180 s) |
+| `balanced` | about 4 | 2 | 4 s, doubling (90 s) |
+| `aggressive` | about 12 | 4 | 2 s, doubling (30 s) |
+
+A `Retry-After` header is honoured up to the maximum. A throttled request is not retried; the agent is
+told that the target is rate limiting. Tools an agent runs in its own shell (nmap, ffuf, sqlmap, ...)
+cannot be paced by sonata, so agents that have a shell get the matching rate flags in their prompt.
+
 ### Guided setup and preflight
 
 When you create an engagement, you can configure it with a **setup agent**. The engagement stays a
