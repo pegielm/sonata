@@ -73,6 +73,11 @@ class EngageConfig:
     target_start_cmd: str | None = None
     target_health_url: str | None = None
     target_cwd: str | None = None    # where the managed target runs (default: the working dir)
+    # Isolation (sandbox.py): "off" runs agents on the host; "docker" runs them in the per-pentest container.
+    sandbox: str = "off"
+    sandbox_image: str | None = None
+    sandbox_network: str = "bridge"
+    sandbox_strict: bool = False
     preset: str | None = None
     runtime: str = "claude"
     model: str | None = None
@@ -212,6 +217,8 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
         "working_dir": cfg.working_dir, "scope": cfg.scope, "flag_format": cfg.flag_format,
         "target_start_cmd": cfg.target_start_cmd, "target_health_url": cfg.target_health_url,
         "target_cwd": cfg.target_cwd,
+        "sandbox": cfg.sandbox, "sandbox_image": cfg.sandbox_image,
+        "sandbox_network": cfg.sandbox_network, "sandbox_strict": bool(cfg.sandbox_strict),
         "token_budget": cfg.token_budget, "agent_token_budget": cfg.agent_token_budget,
         "orchestrator_mode": bool(cfg.orchestrator_mode),
         "orchestrator_decision_timeout_s": cfg.orchestrator_decision_timeout_s,
@@ -661,6 +668,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--target-health-url", dest="target_health_url", help="managed target: health URL")
     ap.add_argument("--target-cwd", dest="target_cwd",
                     help="managed target: directory the start command runs in (default the working dir)")
+    ap.add_argument("--sandbox", default="off", choices=["off", "docker"],
+                    help="where agents run: off = on the host (default), docker = in the per-pentest container")
+    ap.add_argument("--sandbox-image", dest="sandbox_image", help="Docker image for --sandbox docker")
+    ap.add_argument("--sandbox-network", dest="sandbox_network", default="bridge",
+                    choices=["bridge", "none", "host"], help="container network for --sandbox docker")
+    ap.add_argument("--sandbox-strict", dest="sandbox_strict", action="store_true",
+                    help="refuse workers that cannot run in the container instead of running them on the host")
     ap.add_argument("--out", help="output directory (default ./sonata-run-<timestamp>/)")
     ap.add_argument("--fail-on", dest="fail_on", choices=list(_SEV_RANK),
                     help="exit 2 when a finding at/above this severity lands")
@@ -710,6 +724,9 @@ def config_from_args(args: argparse.Namespace) -> EngageConfig:
         orchestrator_token_budget=getattr(args, "orchestrator_token_budget", None),
         target_start_cmd=args.target_start_cmd, target_health_url=args.target_health_url,
         target_cwd=args.target_cwd,
+        sandbox=getattr(args, "sandbox", "off") or "off", sandbox_image=getattr(args, "sandbox_image", None),
+        sandbox_network=getattr(args, "sandbox_network", "bridge") or "bridge",
+        sandbox_strict=bool(getattr(args, "sandbox_strict", False)),
         fail_on=args.fail_on, as_json=args.as_json, keep_running=args.keep_running,
         force=getattr(args, "force", False),
         quiescence_seconds=args.quiescence_seconds,

@@ -465,3 +465,14 @@ def test_releasable_rules():
     assert not headless._releasable({"role": "reporter", "handed_off": True}, "idle")    # fed later work
     assert not headless._releasable({"role": "validator", "handed_off": True}, "running")
     assert not headless._releasable({"role": "validator", "handed_off": True, "released": True}, "idle")
+
+
+def test_engage_sandbox_flags_parse():
+    args = headless.build_arg_parser().parse_args([
+        "--name", "x", "--sandbox", "docker", "--sandbox-image", "sonata-worker",
+        "--sandbox-network", "none", "--sandbox-strict"])
+    cfg = headless.config_from_args(args)
+    assert (cfg.sandbox, cfg.sandbox_image, cfg.sandbox_network, cfg.sandbox_strict) == (
+        "docker", "sonata-worker", "none", True)
+    default = headless.config_from_args(headless.build_arg_parser().parse_args(["--name", "y"]))
+    assert (default.sandbox, default.sandbox_network, default.sandbox_strict) == ("off", "bridge", False)

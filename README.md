@@ -983,6 +983,7 @@ sonata engage --name demo --dir ./sample-target --target http://127.0.0.1:5000 \
 | `--max-agents N`, `--timeout MIN`, `--token-budget N`, `--agent-token-budget N` | Limits |
 | `--orchestrator`, `--orchestrator-timeout S`, `--orchestrator-token-budget N` | Orchestrator mode |
 | `--target-start-cmd CMD`, `--target-health-url URL`, `--target-cwd DIR` | Managed target |
+| `--sandbox off\|docker`, `--sandbox-image IMG`, `--sandbox-network bridge\|none\|host`, `--sandbox-strict` | Isolation: run agents on the host (default) or in the per-pentest Docker container (see [Sandbox](#sandbox)) |
 | `--out DIR` | Output directory (default `./sonata-run-<timestamp>/`) |
 | `--fail-on SEVERITY` | Exit with 2 if a finding at or above `info`, `low`, `medium`, `high` or `critical` is reported |
 | `--json` | Print `summary.json` to stdout at the end |
