@@ -1,0 +1,64 @@
+"""The knowledge store is files (markdown + YAML frontmatter). These pin the pure helpers (slugging,
+kind→section routing) and a frontmatter dump/load round-trip, plus a real write_data → read on a tmp dir."""
+
+from __future__ import annotations
+
+from app import knowledge
+from app.knowledge import _dump, _load, _slug, kind_path, section_for_kind
+
+
+# ---- slugging ------------------------------------------------------------------------------------
+def test_slug_normalises():
+    assert _slug("Hello, World! 42") == "hello-world-42"
+    assert _slug("") == "item"                 # empty → stable fallback
+    assert _slug("a" * 200).count("a") <= 60   # capped
+
+
+# ---- kind routing --------------------------------------------------------------------------------
+def test_kind_path_known_and_unknown():
+    # a known data kind routes somewhere; an unknown kind falls back to the overview section (no crash).
+    assert section_for_kind("component")        # non-empty section
+    assert kind_path("totally-unknown-kind")[0] == "overview"
+
+
+# ---- frontmatter dump/load round-trip ------------------------------------------------------------
+def test_dump_load_roundtrip():
+    meta = {"id": "x-1", "kind": "note", "title": "T", "tags": ["a", "b"]}
+    text = _dump(meta, "the body\nsecond line")
+    assert text.startswith("---\n")
+    # write to a tmp file and parse it back
+    import tempfile
+    from pathlib import Path
+
+    p = Path(tempfile.mkdtemp()) / "x-1.md"
+    p.write_text(text, encoding="utf-8")
+    loaded = _load(p)
+    assert loaded is not None
+    got_meta, got_body = loaded
+    assert got_meta["id"] == "x-1" and got_meta["tags"] == ["a", "b"]
+    assert "the body" in got_body
+
+
+def test_load_malformed_returns_none(tmp_path):
+    p = tmp_path / "bad.md"
+    p.write_text("---\nnot: [closed\n", encoding="utf-8")  # unterminated frontmatter / bad yaml
+    assert _load(p) is None
+
+
+def test_load_no_frontmatter_returns_body_only(tmp_path):
+    p = tmp_path / "plain.md"
+    p.write_text("just body text", encoding="utf-8")
+    meta, body = _load(p)
+    assert meta == {} and body == "just body text"
+
+
+# ---- write_data actually persists a well-formed file + preserves created_at on overwrite ---------
+def test_write_data_persists_and_preserves_identity(tmp_path):
+    store = knowledge.FileStore()
+    base = str(tmp_path)
+    first = store.write_data(base, kind="note", title="My Note", body="v1")
+    assert first["id"] == "note-my-note"
+    # overwrite same title → same id, created_at preserved
+    second = store.write_data(base, kind="note", title="My Note", body="v2")
+    assert second["id"] == first["id"]
+    assert second["created_at"] == first["created_at"]

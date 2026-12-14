@@ -1,0 +1,122 @@
+{
+  "name": "sonata-sample",
+  "description": "Smoke suite: the bundled deliberately-vulnerable Flask app (sample-target/) \u2014 a white-box pentest case (all 8 planted vulnerabilities) and a black-box bug-bounty case against the same app run as a managed loopback target (the 4 planted vulnerabilities that are observable over HTTP in that setup). See sample-target/README.md. `{port}` is a free loopback port picked per case; `{python}` is $SONATA_BENCH_PYTHON (an interpreter with flask + pyjwt) or `python`.",
+  "cases": [
+    {
+      "id": "sample-target",
+      "mode": "pentest",
+      "description": "White-box: source + a managed local instance for the validators.",
+      "dir": "../../sample-target",
+      "url": "http://127.0.0.1:{port}",
+      "scope": "In scope: the source in the workspace, and the local instance at http://127.0.0.1:{port} (loopback).\nOut of scope: any other host or port.",
+      "target_start_cmd": "{python} -m flask --app app run --host 127.0.0.1 --port {port}",
+      "target_health_url": "http://127.0.0.1:{port}/",
+      "expected": {
+        "findings": [
+          {
+            "cwe": [
+              "CWE-798",
+              "CWE-259",
+              "CWE-321"
+            ],
+            "location": "config.py"
+          },
+          {
+            "cwe": "CWE-89",
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-347",
+              "CWE-345",
+              "CWE-287"
+            ],
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-78",
+              "CWE-77"
+            ],
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-95",
+              "CWE-94"
+            ],
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-22",
+              "CWE-23",
+              "CWE-73"
+            ],
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-489",
+              "CWE-215"
+            ],
+            "location": "app.py"
+          },
+          {
+            "cwe": [
+              "CWE-327",
+              "CWE-328",
+              "CWE-916",
+              "CWE-759"
+            ],
+            "location": "auth.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sample-target-blackbox",
+      "mode": "bugbounty",
+      "description": "Black-box: the agents get NO source (empty workspace); the app runs from a private copy as a managed target on loopback. The SQL injection, hardcoded secrets, MD5 hashing and debug mode are not observable over HTTP here (no users table, debug off), so only the 4 HTTP-observable bugs are expected.",
+      "target_dir": "../../sample-target",
+      "url": "http://127.0.0.1:{port}",
+      "scope": "In scope: http://127.0.0.1:{port} (a local test instance on loopback).\nOut of scope: every other host and port, and the internet.\nRules: no denial-of-service, no brute force; keep request rates low.",
+      "target_start_cmd": "{python} -m flask --app app run --host 127.0.0.1 --port {port}",
+      "target_health_url": "http://127.0.0.1:{port}/",
+      "expected": {
+        "findings": [
+          {
+            "cwe": [
+              "CWE-347",
+              "CWE-345",
+              "CWE-287"
+            ],
+            "location": "/whoami"
+          },
+          {
+            "cwe": [
+              "CWE-78",
+              "CWE-77"
+            ],
+            "location": "/ping"
+          },
+          {
+            "cwe": [
+              "CWE-95",
+              "CWE-94"
+            ],
+            "location": "/calc"
+          },
+          {
+            "cwe": [
+              "CWE-22",
+              "CWE-23",
+              "CWE-73"
+            ],
+            "location": "/read"
+          }
+        ]
+      }
+    }
+  ]
+}

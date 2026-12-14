@@ -1,0 +1,3428 @@
+/* ============================================================================
+   DESIGN TOKENS
+   Everything visual keys off these variables. A "theme" is just a re-declaration
+   of this set on [data-theme="…"] — so themes change color AND shape (radii,
+   border width, shadows, background texture), not only hue. See theme.ts.
+   ============================================================================ */
+:root,
+[data-theme="terminal"] {
+  --bg: #090c11;        /* app / workspace */
+  --surface-2: #121722; /* window body, tray */
+  --surface-3: #171d29; /* bars, inputs, chips */
+  --surface-hover: #1b2230; /* raised hover surface */
+  --screen: #04060a;    /* terminal screen */
+  --border: #222a38;
+  --border-2: #2c3646;
+  --border-hover: #3a465c;
+
+  --text: #c9d4e3;
+  --text-bright: #eef3fa;
+  --text-dim: #6b7686;
+
+  --green: #3ad967;     /* PRIMARY accent (themes re-tint this) */
+  --green-soft: #2aa84a;
+  --amber: #e3b341;
+  --red: #f85149;
+  --cyan: #56b6c2;
+  --accent: #56b6c2;
+  --status-ready: #7c8cff; /* resumable-after-restart — a violet kept distinct from idle (cyan) & running (green) */
+  --on-accent: #06130a;  /* text/icon color on a solid accent fill */
+  --on-danger: #ffffff;  /* text on a solid red fill */
+  /* primary button fill — a toned, less-neon take on the accent (status dots keep the vivid --green) */
+  --primary: #2ea24f;
+  --primary-hover: #33b358;
+  --on-primary: #ffffff;
+
+  /* tinted fills, reused across interactive states (theme-driven) */
+  --green-fill-weak: rgba(58, 217, 103, 0.08);
+  --green-fill: rgba(58, 217, 103, 0.1);
+  --green-fill-mid: rgba(58, 217, 103, 0.12);
+  --green-fill-strong: rgba(58, 217, 103, 0.18);
+  --red-fill: rgba(248, 81, 73, 0.12);
+  --amber-fill: rgba(227, 179, 65, 0.1);
+  --cyan-fill: rgba(86, 182, 194, 0.1);
+
+  /* shape — radii scale (retro flattens these to make the UI boxy) */
+  --r-xs: 4px;
+  --r-sm: 5px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-xl: 12px;
+  --r-pill: 999px;
+  --border-w: 1px;
+
+  /* elevation */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 8px 24px -12px rgba(0, 0, 0, 0.6);
+  --shadow-3: 0 16px 40px -16px rgba(0, 0, 0, 0.7);
+  --shadow-pop: 0 18px 48px -18px rgba(0, 0, 0, 0.8);
+
+  /* workspace background texture (dots by default) */
+  --ws-bg-image: radial-gradient(rgba(123, 142, 170, 0.07) 1px, transparent 1px);
+  --ws-bg-size: 22px 22px;
+  --ws-bg-position: -11px -11px;
+
+  /* motion */
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur: 0.16s;
+
+  --mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas,
+    "Liberation Mono", Menlo, monospace;
+  --font-ui: var(--mono);   /* UI chrome font — themes may switch to sans */
+
+  color-scheme: dark;
+}
+
+/* ---- MIDNIGHT — modern, cooler, softer & more rounded (indigo/blue accent) ---- */
+
+/* ---- RETRO — grey CRT terminal: boxy (no rounding), thick borders, scanlines ---- */
+
+/* ---- AMBER — warm phosphor on near-black, rounded, mono ---- */
+
+/* ---- LIGHT — clean, professional, blue accent, subtle shadows ---- */
+[data-theme="light"] {
+  --bg: #eef1f6;
+  --surface-2: #ffffff;
+  --surface-3: #f4f6fb;
+  --surface-hover: #e9edf5;
+  --screen: #0f1420;      /* keep terminal screens dark for legibility */
+  --border: #d9dfea;
+  --border-2: #c6cedd;
+  --border-hover: #a9b4c8;
+
+  --text: #1f2733;
+  --text-bright: #0b1017;
+  --text-dim: #6b7688;
+
+  --green: #2f8f4e;
+  --green-soft: #2f8f4e;
+  --amber: #b7791f;
+  --red: #d64545;
+  --cyan: #2f7d8a;
+  --accent: #2563eb;
+  --status-ready: #7c3aed; /* violet — distinct from the blue accent on light */
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+  --primary: #2563eb;
+  --primary-hover: #3b74f0;
+  --on-primary: #ffffff;
+
+  --green-fill-weak: rgba(47, 143, 78, 0.08);
+  --green-fill: rgba(47, 143, 78, 0.12);
+  --green-fill-mid: rgba(47, 143, 78, 0.16);
+  --green-fill-strong: rgba(47, 143, 78, 0.22);
+  --red-fill: rgba(214, 69, 69, 0.12);
+  --amber-fill: rgba(183, 121, 31, 0.12);
+  --cyan-fill: rgba(47, 125, 138, 0.12);
+
+  --r-xs: 5px;
+  --r-sm: 7px;
+  --r-md: 9px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+
+  --shadow-1: 0 1px 2px rgba(24, 39, 75, 0.08);
+  --shadow-2: 0 8px 24px -14px rgba(24, 39, 75, 0.22);
+  --shadow-3: 0 16px 38px -18px rgba(24, 39, 75, 0.28);
+  --shadow-pop: 0 20px 48px -20px rgba(24, 39, 75, 0.32);
+
+  --ws-bg-image: radial-gradient(rgba(37, 99, 235, 0.06) 1px, transparent 1px);
+  --ws-bg-size: 22px 22px;
+  --ws-bg-position: -11px -11px;
+
+  --font-ui: "Inter", "Segoe UI", -apple-system, system-ui, sans-serif;
+
+  color-scheme: light;
+}
+
+/* ---- VSCODE — Dark+ IDE look: near-black editor, defined panels, blue accent, sharp corners, sans UI ---- */
+
+/* ---- MONOKAI PRO — warm dark grey, vivid palette, purple/pink accent, softly rounded, sans UI ---- */
+
+/* ---- CLAUDE — warm paper light theme: cream bg, white cards, coral accent, generous radius, clean sans ---- */
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+/* terminal screens stay monospace regardless of theme (they inherit body otherwise) */
+.term-body,
+.term-body .ln,
+.chat-arena .term-body {
+  font-family: var(--mono);
+}
+
+/* consistent, unobtrusive focus ring for keyboard users across the app */
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+}
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* text selection tuned to the terminal-green identity */
+::selection {
+  background: rgba(58, 217, 103, 0.28);
+  color: var(--text-bright);
+}
+
+/* lazy-route loading placeholder */
+.view-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 240px;
+  padding: 40px;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  letter-spacing: 0.4px;
+}
+
+/* app-wide thin scrollbars (screens get their own greener treatment below) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-2) transparent;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--border-2);
+  border-radius: var(--r-lg);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--border-hover);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ---------- top app bar ---------- */
+.appbar {
+  height: 52px;
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-3) 55%, var(--surface-2)), var(--surface-2));
+  border-bottom: var(--border-w) solid var(--border);
+}
+
+.spawn {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+.spawn input {
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  padding: 7px 10px;
+  width: 200px;
+  outline: none;
+}
+.spawn input:focus {
+  border-color: var(--green-soft);
+}
+.spawn button {
+  background: var(--primary);
+  border: 0;
+  color: var(--on-primary);
+  border-radius: var(--r-md);
+  padding: 7px 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  transition: filter var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.spawn button:hover {
+  filter: brightness(1.08);
+}
+.spawn button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.spawn button.ghost {
+  background: var(--surface-3);
+  color: var(--text-dim);
+  font-weight: 500;
+}
+.spawn button.ghost:hover {
+  color: var(--text-bright);
+  background: var(--surface-hover);
+  filter: none;
+}
+
+/* ---------- pentest menu ---------- */
+.pmenu {
+  position: relative;
+}
+.pmenu-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: 6px 10px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  max-width: 280px;
+}
+.pmenu-btn:hover {
+  border-color: #34405a;
+}
+.pmenu-btn .pm-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pmenu-btn .pm-none {
+  color: var(--amber);
+}
+.pmenu-caret {
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.pmenu-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 260px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  padding: 6px;
+  z-index: 300;
+  box-shadow: 0 16px 40px -16px rgba(0, 0, 0, 0.7);
+}
+.pmenu-section {
+  font-size: 11.5px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 6px 8px 4px;
+}
+.pmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  padding: 8px 9px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+}
+.pmenu-item:hover {
+  background: var(--surface-3);
+}
+.pmenu-item.active {
+  color: var(--green);
+}
+.pmenu-item .pm-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.pmenu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 4px;
+}
+.pm-del {
+  margin-left: 6px;
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.pm-del:hover {
+  color: var(--red);
+  background: rgba(248, 81, 73, 0.12);
+}
+
+.pmenu-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--green);
+}
+
+/* ---------- active pentest bar ---------- */
+
+.stages {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.stage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 4px 9px;
+}
+
+.stage.active {
+  color: var(--green);
+  border-color: var(--green-soft);
+  background: rgba(58, 217, 103, 0.08);
+}
+
+/* ---------- main split ---------- */
+.main {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+.workspace {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0; /* let the arena shrink so a long chat name can't push the tray + resizer off-screen */
+  overflow: auto;
+  background-color: var(--bg);
+  background-image: var(--ws-bg-image);
+  background-size: var(--ws-bg-size);
+  background-position: var(--ws-bg-position);
+}
+
+/* ---------- terminal window ---------- */
+
+/* The focused window (highest z) — mirrors the highlighted tray chip so you can see at a glance which agent
+   you're interacting with. Kept subtle so the status/attn borders still read. */
+
+/* ---------- window icon buttons ---------- */
+
+/* ---------- per-window settings popover ---------- */
+.term-settings {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--border);
+}
+/* consolidated session settings panel (model / compact / checkpoints / revive) */
+.sess-settings {
+  max-height: 280px;
+  overflow-y: auto;
+}
+.ts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ts-actions button {
+  background: transparent;
+  border: 1px solid var(--border-2);
+  color: var(--text-dim);
+  border-radius: var(--r-sm);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.ts-actions button:hover {
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+
+.ckpt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+.ckpt-list-head {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ckpt-row {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 5px 7px;
+}
+.ckpt-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 11.5px;
+}
+.ckpt-tag {
+  color: var(--cyan);
+  font-family: var(--mono);
+}
+.ckpt-tag.auto {
+  color: #d8b34e;
+}
+.ckpt-msgs,
+.ckpt-time {
+  color: var(--text-dim);
+}
+.ckpt-time {
+  margin-left: auto;
+}
+.ckpt-preview {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 2px 0;
+  opacity: 0.85;
+}
+.ckpt-row-actions {
+  display: flex;
+  gap: 6px;
+}
+.ckpt-row-actions button {
+  background: transparent;
+  border: 1px solid var(--border-2);
+  color: var(--text-dim);
+  border-radius: var(--r-xs);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.ckpt-row-actions button:hover {
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+.ts-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ts-row label {
+  font-size: 12px;
+  color: var(--text-dim);
+  width: 46px;
+}
+.ts-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  padding: 6px 8px;
+  outline: none;
+}
+.ts-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.ts-info {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+/* ---------- terminal body (the screen) — flat + dotted ---------- */
+.term-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--screen);
+  color: var(--green);
+  font-size: 13px;
+  line-height: 1.55;
+  scrollbar-width: thin;
+  scrollbar-color: #1c2a20 transparent;
+}
+.term-body::-webkit-scrollbar {
+  width: 9px;
+}
+.term-body::-webkit-scrollbar-thumb {
+  background: #16241a;
+  border-radius: var(--r-md);
+}
+.ln-trimmed {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-dim);
+  opacity: 0.7;
+  padding: 4px 0 8px;
+  border-bottom: 1px dashed var(--border);
+  margin-bottom: 6px;
+}
+.ln {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ln.out {
+  color: var(--green);
+}
+.ln.think {
+  color: #5f7d68;
+  font-style: italic;
+}
+.ln.tool {
+  color: var(--amber);
+}
+.ln.result {
+  color: #6f8a78;
+}
+.ln.attention {
+  color: var(--amber);
+  background: rgba(227, 179, 65, 0.08);
+  border-left: 2px solid var(--amber);
+  padding: 2px 6px;
+  margin: 3px 0;
+}
+.ln.error {
+  color: var(--red);
+}
+.ln.system {
+  color: var(--cyan);
+}
+/* Light theme: take the terminal / chat transcript light too (the dark screen looked out of place in light
+   mode). Most tone colors are theme tokens that already adapt; these were hardcoded for a dark screen and
+   would be low-contrast or invisible on white, so re-tune them here. Attribute+class specificity wins over
+   the base .ln rules regardless of source order. */
+/* light theme's --screen is intentionally dark, so force the terminal surface light here (Claude's --screen
+   is already light, so it just inherits var(--screen)). */
+[data-theme="light"] .term-body {
+  background: #f7f9fc;
+}
+/* shared across the LIGHT-family themes (light + claude): re-tune the dark-screen-only tone colors + input
+   surfaces so they're legible on a light terminal. */
+[data-theme="light"] .term-body {
+  color: var(--text);
+  scrollbar-color: var(--border-2) transparent;
+}
+[data-theme="light"] .term-body::-webkit-scrollbar-thumb {
+  background: var(--border-2);
+}
+[data-theme="light"] .ln.think {
+  color: #64748b;
+}
+[data-theme="light"] .ln.result {
+  color: #566072;
+}
+[data-theme="light"] .ln.user {
+  color: var(--text);
+}
+
+[data-theme="light"] .lt-input input {
+  background: var(--surface-3);
+  color: var(--text-bright);
+}
+/* Collapsible blocks: thinking + bulky tool output fold behind a one-line summary so streamed
+   reasoning and file reads/writes stop clobbering the conversation. Uses native <details> (own open state). */
+.ln-grp {
+  margin: 1px 0;
+}
+.ln-grp > summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12px;
+  color: var(--text-dim);
+  opacity: 0.8;
+  padding: 1px 0;
+}
+.ln-grp > summary::-webkit-details-marker {
+  display: none;
+}
+.ln-grp > summary::before {
+  content: "▸ ";
+  display: inline-block;
+  color: var(--text-dim);
+}
+.ln-grp[open] > summary::before {
+  content: "▾ ";
+}
+.ln-grp > summary:hover {
+  opacity: 1;
+  color: var(--text);
+}
+.ln-grp.think > summary {
+  font-style: italic;
+  color: #5f7d68;
+}
+.ln-grp .ln {
+  padding-left: 12px;
+}
+.cursor {
+  display: inline-block;
+  color: var(--green);
+  animation: blink 1s steps(1) infinite;
+}
+
+/* ---------- status dots ---------- */
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+  background: var(--text-dim);
+}
+.dot.running {
+  background: var(--green);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+.dot.waiting_user {
+  background: var(--amber);
+}
+.dot.idle {
+  background: #5a8a9a;
+}
+.dot.ready {
+  background: #7c8cff;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #7c8cff 28%, transparent);
+}
+.dot.paused {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 30%, transparent);
+}
+/* top-bar "running agents" indicator — the REAL actively-running count (not idle sessions) */
+.run-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-family: var(--font-ui);
+  color: var(--text-dim);
+  padding: 3px 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+}
+.run-indicator.on {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+}
+.run-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #46505f;
+}
+.run-indicator.on .run-dot {
+  background: var(--green);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+
+/* ---------- live terminal dock: aggregated cross-agent shell feed + per-agent stop ---------- */
+
+.lt-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.lt-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 6px 10px 12px;
+  background: var(--screen);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+/* interactive command input */
+.lt-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  background: var(--surface-3);
+  border-top: 1px solid var(--border);
+}
+.lt-ps {
+  color: var(--green);
+  font-family: var(--mono);
+}
+.lt-input input {
+  flex: 1 1 auto;
+  background: var(--screen);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 4px 8px;
+}
+.lt-input input:disabled {
+  opacity: 0.6;
+}
+.lt-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--primary);
+  color: var(--on-primary);
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.lt-run:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.lt-run.stop {
+  background: var(--red);
+  color: var(--on-danger);
+}
+
+/* per-window / per-chat collapsible terminal panel under the input */
+.chat-term {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--border-2);
+  color: var(--text-dim);
+  border-radius: var(--r-sm);
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.chat-term:hover,
+.chat-term.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.ai-term {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  height: 220px;
+  max-height: 45vh;
+  min-height: 110px;
+  border-top: 2px solid var(--border-2);
+  background: var(--screen);
+}
+.ai-term-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  background: var(--surface-3);
+}
+
+.lt-empty {
+  color: var(--text-dim);
+  font-style: italic;
+  padding: 8px 2px;
+}
+.lt-entry {
+  margin-bottom: 9px;
+}
+.lt-cmd {
+  color: var(--text);
+  cursor: pointer;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.lt-cmd:hover {
+  color: var(--accent);
+}
+.lt-who {
+  color: var(--accent);
+  font-weight: 600;
+  margin-right: 6px;
+}
+.lt-prompt {
+  color: var(--green);
+}
+.lt-out {
+  margin: 2px 0 0 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border-2);
+}
+.lt-ln {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-dim);
+}
+.lt-ln.error {
+  color: var(--red);
+}
+
+/* per-window chat|terminal view toggle (AgentInteraction) */
+
+.dot.done {
+  background: #46505f;
+}
+.dot.error {
+  background: var(--red);
+}
+
+/* ---------- side agent tray ---------- */
+.tray {
+  flex: 0 0 250px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border-right: var(--border-w) solid var(--border);
+  min-height: 0;
+  /* min-width:0 removes the flex min-content floor so a long agent name cannot grow the aside past its
+     fixed basis; overflow clips the rest. */
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* agent controls live in the tray ("agents" tab) */
+
+/* collapsed rail: a thin vertical strip that expands the sidebar on click */
+.tray-rail {
+  flex: 0 0 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  background: var(--surface-2);
+  border-right: var(--border-w) solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+  border-top: 0;
+  border-bottom: 0;
+  border-left: 0;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.tray-rail:hover {
+  background: var(--surface-hover);
+  color: var(--text-bright);
+}
+
+/* group-by (role | status) switch above the agent list */
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: var(--r-md);
+  padding: 8px 9px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.chip:hover {
+  background: var(--surface-hover);
+}
+.chip.min {
+  opacity: 0.7;
+}
+.chip.attn {
+  background: var(--amber-fill);
+  border-left-color: var(--amber);
+}
+
+.chip.focused {
+  background: var(--cyan-fill);
+  border-left-color: var(--accent);
+}
+
+/* ---------- modal (pentest creation) ---------- */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.55);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  z-index: 1000;
+  animation: overlay-in 0.16s var(--ease);
+}
+.modal {
+  width: 540px;
+  max-width: 92vw;
+  max-height: 88vh;
+  overflow: auto;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-pop);
+  animation: modal-in 0.18s var(--ease);
+}
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.modal-head .x {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  font-size: 18px;
+  cursor: pointer;
+}
+.modal-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.field label {
+  display: block;
+  font-size: 11.5px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+}
+.field-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* Blackboard view — the swarm's shared solving insights, grouped like read_board. */
+.bb-group {
+  margin: 0 0 16px;
+}
+.bb-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 6px 0 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.bb-group-head .bb-count {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-xs);
+  padding: 0 5px;
+}
+.bb-group-head .bb-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-dim);
+  margin-left: auto;
+}
+.bb-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: 7px 10px;
+  margin: 0 0 6px;
+  background: var(--bg-2, rgba(255, 255, 255, 0.02));
+}
+.bb-card-top {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-bottom: 3px;
+}
+.bb-card-top .bb-time {
+  margin-left: auto;
+}
+.bb-title {
+  font-size: 13px;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.bb-body {
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  margin-top: 3px;
+}
+.bb-tags {
+  margin-top: 5px;
+}
+.bb-fact .bb-card {
+  border-left-color: #4ec9a0;
+}
+.bb-deadend .bb-card {
+  border-left-color: #d16a6a;
+  opacity: 0.82;
+}
+.bb-intent .bb-card {
+  border-left-color: #d8b34e;
+}
+.bb-stuck .bb-card {
+  border-left-color: #e08a3c;
+}
+.bb-flag .bb-card {
+  border-left-color: #5aa6e0;
+}
+.bb-directive .bb-card {
+  border-left-color: #b98ae8;
+}
+.check-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+/* segmented pentest/CTF mode toggle in the new-pentest modal */
+.mode-toggle {
+  display: flex;
+  gap: 6px;
+}
+.mode-toggle button {
+  flex: 1;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.mode-toggle button.on {
+  border-color: var(--cyan);
+  color: var(--text);
+  background: rgba(86, 182, 194, 0.12);
+}
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 8px 10px;
+  outline: none;
+  resize: vertical;
+}
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  border-color: var(--green-soft);
+  box-shadow: 0 0 0 3px var(--green-fill-weak);
+}
+.field input,
+.field select,
+.field textarea {
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.field-row {
+  display: flex;
+  gap: 12px;
+}
+.field-row .field {
+  flex: 1 1 0;
+}
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+/* Solid button language: fills, not outlines. Secondary = raised surface; primary = accent fill. */
+.btn {
+  border-radius: var(--r-md);
+  padding: 8px 14px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 0;
+  background: var(--surface-3);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease), filter var(--dur) var(--ease);
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-bright);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+.btn.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  color: var(--on-primary);
+}
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.btn.primary.danger {
+  background: var(--red);
+  color: #fff;
+}
+.btn.primary.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 88%, #000);
+  color: #fff;
+}
+
+/* ---------- toasts + confirm dialog ---------- */
+.toast-stack {
+  position: fixed;
+  bottom: 18px;
+  right: 18px;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(380px, calc(100vw - 36px));
+}
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 14px;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-pop);
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--text);
+  animation: toast-in 0.2s var(--ease);
+  pointer-events: auto;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.toast-success {
+  border-color: color-mix(in srgb, var(--green) 40%, var(--border-2));
+}
+.toast-success svg {
+  color: var(--green);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.toast-warn {
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--border-2));
+}
+.toast-warn svg {
+  color: var(--amber);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.toast-error {
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border-2));
+}
+.toast-error svg {
+  color: var(--red);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.confirm-box {
+  width: 400px;
+  max-width: 92vw;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-pop);
+  animation: modal-in 0.18s var(--ease);
+}
+.confirm-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  font-size: 14px;
+}
+.confirm-body {
+  padding: 14px 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.confirm-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px 16px;
+}
+.confirm-input {
+  width: calc(100% - 36px);
+  margin: 4px 18px 2px;
+  background: var(--surface-3);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-sm);
+  color: var(--text-bright);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  padding: 8px 10px;
+  outline: none;
+}
+.confirm-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--green-fill-mid);
+}
+
+/* ---------- Appearance tab (theme configurator) ---------- */
+.appr-themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+.appr-theme {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-3);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.appr-theme:hover {
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+.appr-theme.on {
+  border-color: var(--primary);
+  color: var(--text-bright);
+}
+.appr-theme-label {
+  flex: 1 1 auto;
+  font-size: 13px;
+}
+.appr-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  align-items: center;
+  gap: 9px 12px;
+}
+.appr-grid > label {
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.appr-color,
+.appr-range {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.appr-color input[type="color"] {
+  width: 40px;
+  height: 26px;
+  padding: 0;
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-3);
+  cursor: pointer;
+}
+.appr-range input[type="range"] {
+  flex: 1 1 auto;
+  accent-color: var(--primary);
+}
+.appr-val {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  min-width: 44px;
+}
+.appr-clear {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 2px;
+}
+.appr-clear:hover {
+  color: var(--text);
+}
+.appr-clear.danger:hover {
+  color: var(--red);
+}
+/* saved custom-theme rows */
+.appr-theme.custom {
+  padding: 5px 6px 5px 10px;
+  gap: 4px;
+}
+.appr-theme-load {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.appr-theme-load .appr-theme-label {
+  color: var(--text);
+}
+.appr-theme-base {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* ---------- right-click context menu ---------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 2000;
+  min-width: 168px;
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border-2);
+  border-radius: var(--r-lg);
+  padding: 5px;
+  box-shadow: var(--shadow-pop);
+  animation: pop-in 0.12s var(--ease);
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  padding: 7px 9px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.ctx-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-bright);
+}
+.ctx-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ctx-item.danger {
+  color: var(--red);
+}
+.ctx-item.danger:hover:not(:disabled) {
+  background: var(--red-fill);
+  color: var(--red);
+}
+.ctx-icon {
+  width: 15px;
+  text-align: center;
+  opacity: 0.85;
+  font-size: 13px;
+}
+.ctx-label {
+  flex: 1 1 auto;
+}
+.ctx-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+
+/* ---------- animations ---------- */
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes attn-pulse {
+  0%,
+  100% {
+    box-shadow: 0 14px 30px -18px rgba(0, 0, 0, 0.75), 0 0 0 1px var(--amber);
+  }
+  50% {
+    box-shadow: 0 14px 30px -18px rgba(0, 0, 0, 0.75), 0 0 0 1px var(--amber),
+      0 0 18px -2px rgba(227, 179, 65, 0.55);
+  }
+}
+
+/* ---------- top-bar right buttons ---------- */
+.appbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- theme switcher ---------- */
+
+.theme-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-3);
+  border: 0;
+  color: var(--text);
+  border-radius: var(--r-lg);
+  padding: 7px 10px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: var(--shadow-1);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.theme-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-bright);
+}
+.theme-swatch {
+  display: inline-flex;
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+}
+.theme-swatch span {
+  width: 9px;
+  height: 14px;
+  display: block;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.gear {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  color: var(--text-dim);
+  font-size: 16px;
+  cursor: pointer;
+}
+.gear:hover {
+  color: var(--text);
+  border-color: #34405a;
+}
+
+/* ---------- top-bar text buttons ---------- */
+
+/* ---------- chat input (quick chat / overseer) ---------- */
+
+.ln.user {
+  color: #d7e0ee;
+  border-left: 2px solid var(--border-2);
+  padding-left: 6px;
+  margin: 2px 0;
+}
+
+/* ---------- pending HITL bar (Approve/Deny / answer) ---------- */
+
+/* ask bar stacks: the (wrapping) question above a row of yes/no + input + send, and the bar can grow
+   (term-body shrinks) so a long question is never clipped. */
+
+/* ---------- role badges ---------- */
+
+/* ---------- findings (vulnerabilities) ---------- */
+.finding {
+  background: var(--surface-2);
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  width: 100%;
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.finding:hover {
+  border-color: var(--border-2);
+  box-shadow: var(--shadow-2);
+}
+/* meta chips row (cvss vector / cwe / source ref / status) */
+.fb-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.fb-chip {
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 3px 8px;
+}
+.fb-chip .fb-k {
+  color: var(--text-dim);
+}
+.fb-chip .mono {
+  font-family: var(--mono);
+  color: var(--amber);
+}
+.fb-vec {
+  color: var(--text-dim) !important;
+  font-size: 11.5px;
+  margin-left: 4px;
+}
+/* Overseer tab: a docked full-panel chat */
+
+/* Report tab */
+.report-section {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 16px 22px;
+  margin: 0 auto 12px; /* centered, measured column — long report prose reads far better than full-width */
+  width: 100%;
+  max-width: 940px;
+}
+.report-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+}
+.report-head h3 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--green);
+}
+.report-path {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--cyan);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  padding: 1px 6px;
+}
+.report-body {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.6;
+  word-break: break-word;
+}
+/* CTF Solution view — the captured flag, shown prominently */
+.flag-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+}
+.flag-badge.verified {
+  color: #7ed321;
+  background: rgba(126, 211, 33, 0.12);
+  border-color: rgba(126, 211, 33, 0.4);
+}
+.flag-badge.candidate {
+  color: #f5a623;
+  background: rgba(245, 166, 35, 0.12);
+  border-color: rgba(245, 166, 35, 0.45);
+}
+.flag-note {
+  font-size: 13px;
+  color: var(--text-dim);
+  background: rgba(245, 166, 35, 0.07);
+  border-left: 2px solid rgba(245, 166, 35, 0.5);
+  padding: 7px 10px;
+  margin: 6px 0;
+  border-radius: 0 5px 5px 0;
+}
+.flag-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 0 10px;
+  padding: 9px 12px;
+  background: rgba(126, 211, 33, 0.08);
+  border: 1px solid rgba(126, 211, 33, 0.4);
+  border-radius: var(--r-md);
+}
+.flag-glyph {
+  color: #7ed321;
+  font-size: 15px;
+}
+.flag-text {
+  flex: 1;
+  font-size: 14px;
+  color: var(--text);
+  word-break: break-all;
+  user-select: all;
+}
+.flag-copy {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 8px;
+}
+.flag-copy:hover {
+  color: var(--text);
+  border-color: #7ed321;
+}
+/* ---------- rendered markdown (report sections, finding detail/PoC/mitigation) ---------- */
+.md {
+  white-space: normal; /* override the pre-wrap on the container; block elements handle wrapping */
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
+}
+.md p {
+  margin: 0 0 8px;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4 {
+  margin: 12px 0 6px;
+  line-height: 1.3;
+  color: var(--text);
+}
+.md h1 {
+  font-size: 1.25em;
+}
+.md h2 {
+  font-size: 1.15em;
+}
+.md h3 {
+  font-size: 1.05em;
+}
+.md h4 {
+  font-size: 1em;
+}
+.md ul,
+.md ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+.md li {
+  margin: 2px 0;
+}
+.md a {
+  color: var(--cyan);
+}
+.md code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  padding: 0 4px;
+}
+.md pre {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 9px 11px;
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+.md pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.md blockquote {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  color: var(--text-dim);
+}
+.md table {
+  border-collapse: collapse;
+  margin: 0 0 8px;
+  font-size: 0.95em;
+  display: block;
+  overflow-x: auto;
+}
+.md th,
+.md td {
+  border: 1px solid var(--border);
+  padding: 3px 8px;
+  text-align: left;
+}
+.md th {
+  background: var(--surface-3);
+}
+.md hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+.md img {
+  max-width: 100%;
+}
+/* per-finding progress: reported → validating → validated/refuted */
+
+.sev {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-radius: var(--r-xs);
+  padding: 2px 7px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sev-critical {
+  color: #ff5f56;
+  border: 1px solid #ff5f56;
+  background: rgba(248, 81, 73, 0.12);
+}
+.sev-high {
+  color: #ff8c42;
+  border: 1px solid #ff8c42;
+  background: rgba(255, 140, 66, 0.1);
+}
+.sev-medium {
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  background: rgba(227, 179, 65, 0.1);
+}
+.sev-low {
+  color: var(--cyan);
+  border: 1px solid var(--cyan);
+  background: rgba(86, 182, 194, 0.1);
+}
+.sev-info {
+  color: var(--text-dim);
+  border: 1px solid var(--border-2);
+  background: color-mix(in srgb, var(--text-dim) 10%, transparent);
+}
+/* at-a-glance severity overview strip (Vulnerabilities). Each chip reuses its .sev-<severity> class for
+   color/border/tint; this only sets layout + the count/label typography + selected/zero states. */
+.sev-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 12px;
+}
+.sev-sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  font-family: var(--font-ui);
+  transition: box-shadow var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.sev-sum .ss-n {
+  font-size: 16px;
+  font-weight: 700;
+  font-family: var(--font-ui);
+  line-height: 1;
+}
+.sev-sum .ss-l {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  opacity: 0.85;
+}
+.sev-sum.zero {
+  opacity: 0.4;
+}
+.sev-sum:hover {
+  opacity: 1;
+  box-shadow: var(--shadow-1);
+}
+.sev-sum.on {
+  box-shadow: 0 0 0 2px currentColor inset;
+}
+
+/* ---------- dashboard (control) ---------- */
+
+/* ---------- resizers ---------- */
+.resizer-v {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border);
+  transition: background 0.15s;
+}
+.resizer-v:hover {
+  background: var(--green-soft);
+}
+.rpanel-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 5;
+}
+.rpanel-resizer:hover {
+  background: var(--green-soft);
+}
+
+/* ---------- react-flow controls (map zoom) ---------- */
+.react-flow__controls {
+  box-shadow: none;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: var(--surface-3);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  width: 26px;
+  height: 26px;
+}
+.react-flow__controls-button:hover {
+  background: #1b2230;
+}
+.react-flow__controls-button svg {
+  fill: var(--text-dim);
+  max-width: 13px;
+  max-height: 13px;
+}
+.react-flow__controls-button:hover svg {
+  fill: var(--green);
+}
+
+/* ---------- tab bar ---------- */
+
+.tabs {
+  display: flex;
+  gap: 3px;
+}
+.tab {
+  position: relative;
+  background: transparent;
+  border: var(--border-w) solid transparent;
+  color: var(--text-dim);
+  border-radius: var(--r-md);
+  padding: 6px 12px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.tab:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+.tab.active {
+  color: var(--green);
+  border-color: var(--green-soft);
+  background: var(--green-fill-weak);
+}
+
+/* =====================================================================================================
+   UI LAYOUT MODES (data-ui) — structural skins beyond color. "original" is the base rules above; these
+   reshape the chrome to feel like VS Code or Claude. Selector-level so they layer on the same DOM.
+   ===================================================================================================== */
+
+/* ---- selector previews in the Appearance tab ---- */
+.appr-ui {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.appr-ui-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.appr-ui-btn:hover {
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+.appr-ui-btn.on {
+  border-color: var(--primary);
+  color: var(--text-bright);
+}
+.appr-ui-label {
+  font-size: 13px;
+}
+.appr-ui-preview {
+  width: 100%;
+  height: 48px;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.appr-ui-preview .uip-bar {
+  height: 9px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-2);
+  flex: 0 0 auto;
+}
+.appr-ui-preview .uip-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.appr-ui-preview .uip-side {
+  width: 24%;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-2);
+}
+.appr-ui-preview .uip-main {
+  flex: 1;
+  background: var(--screen);
+}
+.appr-ui-preview.ui-vscode .uip-side {
+  width: 15%;
+}
+.appr-ui-preview.ui-vscode .uip-bar {
+  height: 6px;
+}
+.appr-ui-preview.ui-claude .uip-bar {
+  background: transparent;
+  border: none;
+}
+.appr-ui-preview.ui-claude .uip-side {
+  display: none;
+}
+.appr-ui-preview.ui-claude .uip-main {
+  margin: 5px 20%;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+/* =========================== VS CODE layout =========================== */
+
+/* editor-style tab strip: flat, connected tabs; the active one joins the content below with a top accent */
+
+/* explorer-style sidebar */
+
+/* =========================== CLAUDE layout =========================== */
+
+/* calm, centered nav — pill tabs, roomy */
+
+/* centered reading column with generous whitespace for the document-style views */
+
+/* ---------- generic view padding / empty ---------- */
+.view-pad {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 20px;
+  min-height: 0;
+}
+
+.ve-sub {
+  font-size: 12px;
+  color: #5a6577;
+  max-width: 460px;
+  line-height: 1.5;
+}
+
+/* ---------- agent tree (placeholder) ---------- */
+
+/* ---------- stats ---------- */
+
+.stages.big {
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.stages.big .stage {
+  padding: 7px 12px;
+  font-size: 13px;
+}
+
+/* ---------- forms (pentest settings view) ---------- */
+.form-card {
+  max-width: 560px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+/* danger zone (reset pentest) */
+.danger-card {
+  margin-top: 14px;
+  border-color: rgba(248, 81, 73, 0.4);
+  gap: 9px;
+}
+.danger-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f85149;
+}
+.danger-desc {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.danger-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text);
+}
+.danger-confirm span {
+  flex: 1;
+  min-width: 180px;
+}
+.btn.danger {
+  background: transparent;
+  border-color: rgba(248, 81, 73, 0.55);
+  color: #f85149;
+}
+.btn.danger:hover {
+  background: rgba(248, 81, 73, 0.12);
+}
+.btn.danger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.saved-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--green);
+  font-size: 13px;
+}
+
+/* ---------- right settings panel ---------- */
+.panel-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.5);
+  z-index: 900;
+}
+.rpanel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100%;
+  width: 380px;
+  max-width: 92vw;
+  background: var(--surface-2);
+  border-left: 1px solid var(--border-2);
+  z-index: 901;
+  display: flex;
+  flex-direction: column;
+  box-shadow: -20px 0 50px -20px rgba(0, 0, 0, 0.7);
+}
+.rpanel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.rpanel-head .x {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  font-size: 18px;
+  cursor: pointer;
+}
+.rpanel-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rp-section {
+  font-size: 11.5px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-top: 12px;
+  margin-bottom: 2px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prov-preflight {
+  font-size: 12px;
+  font-family: var(--font-ui);
+  border-radius: var(--r-sm);
+  padding: 5px 9px;
+  margin: 6px 0 2px;
+  border: 1px solid var(--border-2);
+}
+.prov-preflight.ok {
+  color: var(--green, #4caf50);
+  border-color: color-mix(in srgb, var(--green, #4caf50) 45%, transparent);
+}
+.prov-preflight.bad {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+.rp-section:first-child {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+.prov {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 10px;
+}
+.prov-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prov-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.prov-test-res {
+  font-size: 11.5px;
+  font-family: var(--font-ui);
+  margin-top: 4px;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+}
+.prov-test-res.ok {
+  color: #4ec9a0;
+}
+.prov-test-res.bad {
+  color: var(--red);
+}
+
+.prov-meta {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  margin-top: 6px;
+  word-break: break-all;
+}
+.prov-add {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  background: var(--surface-3);
+  border: 1px dashed var(--border-2);
+  border-radius: var(--r-lg);
+  padding: 10px;
+}
+.prov-add input,
+.prov-add select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  padding: 7px 9px;
+  outline: none;
+}
+.prov-add input:focus,
+.prov-add select:focus {
+  border-color: var(--green-soft);
+}
+
+code {
+  background: var(--surface-3);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+}
+
+/* ---------- agent map (react flow) ---------- */
+.map-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  background: var(--bg);
+}
+.map-wrap .react-flow__attribution {
+  background: transparent;
+  color: var(--text-dim);
+  opacity: 0.5;
+}
+/* Theme ReactFlow's zoom/fit control buttons — the library default is a white pill that stays white in dark
+   themes. Scoped under .react-flow so it outranks the library's own rules regardless of CSS bundle order.
+   Shared by the agent map AND the knowledge graph. */
+.react-flow .react-flow__controls {
+  box-shadow: var(--shadow-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.react-flow .react-flow__controls-button {
+  background: var(--surface-3);
+  border-bottom: 1px solid var(--border);
+  width: 26px;
+  height: 26px;
+}
+.react-flow .react-flow__controls-button:hover {
+  background: var(--surface-hover);
+}
+.react-flow .react-flow__controls-button svg {
+  fill: var(--text);
+  max-width: 13px;
+  max-height: 13px;
+}
+/* the minimap, if ever enabled, should follow the theme too */
+.react-flow .react-flow__minimap {
+  background: var(--surface-2);
+}
+/* status legend — decodes the node border colors; sits top-left, clear of the handover panel (top-right)
+   and the zoom controls (bottom-left). Semi-transparent until hovered so it never fights the graph. */
+.map-legend {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  max-width: 320px;
+  padding: 7px 11px;
+  background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-1);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--text-dim);
+  opacity: 0.72;
+  transition: opacity var(--dur) var(--ease);
+}
+.map-legend:hover {
+  opacity: 1;
+}
+.map-legend .ml-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.map-legend .ml-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  flex: 0 0 auto;
+}
+
+/* ================= knowledge graph — Obsidian-style notes graph ================= */
+.graph-wrap {
+  position: relative;
+  height: calc(100vh - 234px);
+  min-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  background: var(--bg);
+}
+/* table | graph switch in the data bar */
+
+.graph-controls {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--surface-2) 90%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.graph-gravity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.graph-gravity input[type="range"] {
+  width: 84px;
+  accent-color: var(--primary);
+}
+.graph-tags-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  cursor: pointer;
+}
+.graph-tags-toggle input {
+  accent-color: var(--primary);
+}
+.gnode.source .gnode-label {
+  color: #f0894b;
+}
+/* a graph node: a circle with its label floated underneath (label is out-of-flow so edges connect dot↔dot) */
+.gnode {
+  position: relative;
+  display: inline-block;
+  cursor: pointer;
+  transition: opacity var(--dur) var(--ease);
+}
+.gnode.dim {
+  opacity: 0.16;
+}
+.gnode .gnode-dot {
+  display: block;
+  border-radius: var(--r-pill);
+  border: 2px solid transparent;
+  box-shadow: var(--shadow-1);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.gnode.hl .gnode-dot {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 4px var(--green-fill-mid), var(--shadow-2);
+}
+.gnode .gnode-label {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 132px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--text-dim);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.gnode.hl .gnode-label {
+  color: var(--text-bright);
+}
+.gnode.tag .gnode-label {
+  color: var(--accent);
+}
+.gnode .gnode-handle {
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+}
+
+/* ---- custom agent node cards — same visual language as the tray chip ---- */
+.map-node {
+  min-width: 152px;
+  max-width: 198px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+  padding: 6px 9px 7px;
+  font-family: var(--font-ui);
+  box-shadow: var(--shadow-1);
+  cursor: grab;
+  transition: box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.map-node:active {
+  cursor: grabbing;
+}
+.map-node.closed {
+  background: var(--bg);
+  opacity: 0.66;
+}
+.map-node.focused {
+  background: var(--surface-hover);
+}
+.map-node .map-handle {
+  opacity: 0; /* keep the edge attachment point, hide ReactFlow's default dot */
+  border: none;
+  min-width: 0;
+  min-height: 0;
+}
+.map-node .mn-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.map-node .mn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  flex: 0 0 auto;
+}
+.map-node .mn-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.map-node.closed .mn-name {
+  color: var(--text-dim);
+  font-weight: 500;
+}
+.map-node .mn-attn {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  background: var(--amber);
+  color: var(--screen);
+  font-size: 11.5px;
+  font-weight: 800;
+  animation: mn-attn-pulse 1.4s var(--ease) infinite;
+}
+@keyframes mn-attn-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--amber-fill);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--amber-fill);
+  }
+}
+.map-node .mn-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+.map-node .mn-role {
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--cyan-fill);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 0 5px;
+  line-height: 15px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.map-node .mn-model {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.map-node .mn-status {
+  margin-top: 3px;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.map-node.map-root {
+  background: var(--surface-3);
+  min-width: 110px;
+  display: flex;
+  align-items: center;
+}
+.map-node .mn-root-label {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* edge-handover detail: what files + prompt were passed agent→agent (click an edge) */
+.map-handover {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 320px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  font-size: 13px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  z-index: 5;
+}
+.map-handover .mh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.map-handover .mh-dir {
+  font-weight: 600;
+  color: var(--text);
+}
+.map-handover .mh-arrow {
+  color: var(--cyan);
+}
+
+.map-handover .mh-section {
+  margin-bottom: 9px;
+}
+.map-handover .mh-k {
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-bottom: 3px;
+}
+.map-handover .mh-context {
+  color: var(--text);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.map-handover .mh-empty {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.map-handover .mh-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.map-handover .mh-files li {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--border);
+  word-break: break-all;
+}
+.map-handover a.mh-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.map-handover .mh-file {
+  color: var(--cyan);
+  text-decoration: none;
+  font-size: 12px;
+}
+.map-handover a.mh-file:hover {
+  text-decoration: underline;
+}
+.map-handover .mh-kind {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* ---------- tray roster select ---------- */
+
+/* ---------- pentest roster (assigned agents) ---------- */
+
+/* ---- Pentest Data view (the knowledge store, database-like) ---- */
+.data-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+/* search / filter / sort controls in a view's top bar (Findings, Report) */
+.filter-input {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: 13px;
+  padding: 3px 9px;
+  min-width: 160px;
+}
+.filter-input:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+.filter-sel {
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 3px 6px;
+}
+.bar-spacer {
+  flex: 1;
+}
+
+.data-focus-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(86, 182, 194, 0.1);
+  border: 1px solid #3c7e88;
+  border-radius: var(--r-md);
+  color: var(--cyan);
+  font-size: 12px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+}
+.data-focus-bar button {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border-2);
+  color: var(--text-dim);
+  border-radius: var(--r-sm);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kind {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  border-radius: var(--r-xs);
+  padding: 2px 7px;
+  border: 1px solid var(--border-2);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.tag {
+  display: inline-block;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  padding: 1px 6px;
+  margin-right: 4px;
+}
+
+/* shared edit grid (data rows + findings) */
+.ef-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px 12px;
+  align-items: start;
+  padding-top: 10px;
+}
+.ef-grid label {
+  color: var(--text-dim);
+  font-size: 12px;
+  padding-top: 6px;
+}
+.ef-grid input,
+.ef-grid select,
+.ef-grid textarea {
+  background: var(--surface-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 6px 9px;
+  outline: none;
+  width: 100%;
+  resize: vertical;
+}
+.ef-grid input:focus,
+.ef-grid textarea:focus,
+.ef-grid select:focus {
+  border-color: var(--green-soft);
+}
+.dc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* tray: folder grouping (role title → its agents) + closed section */
+
+/* provider · model chip: Copilot agents get a purple tint so the runtime reads at a glance */
+
+.poc-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--green);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--green-soft);
+}
+/* ---------- slash-command palette + usage chip ---------- */
+.chat-input-wrap {
+  position: relative;
+}
+.slash-palette {
+  position: absolute;
+  bottom: 100%;
+  left: 8px;
+  right: 8px;
+  margin-bottom: 4px;
+  background: var(--panel, #11151c);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  z-index: 20;
+}
+.slash-opt {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 5px 10px;
+  cursor: pointer;
+  color: var(--text);
+}
+.slash-opt:hover {
+  background: rgba(42, 168, 74, 0.12);
+}
+.slash-opt .slash-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--green);
+}
+.slash-opt .slash-desc {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+/* ---------- checkpoint strip (own-loop session timeline: fork / revert pips) ---------- */
+
+ /* a pre-compact (auto) checkpoint */
+
+/* ---------- merge sessions modal ---------- */
+.merge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  padding: 4px;
+}
+.merge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+  font-size: 13px;
+}
+.merge-row:hover {
+  background: var(--surface-hover);
+}
+.merge-row.on {
+  background: rgba(79, 182, 192, 0.12);
+}
+.merge-name {
+  flex: 1;
+  font-family: var(--font-ui);
+}
+.merge-meta {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.merge-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--danger, #d35f5f);
+  font-size: 13px;
+}
+/* ---------- windowed/chats layout toggle (top of the agents sidebar) ---------- */
+
+/* corner resize handle on a floating window */
+
+/* ---------- chats mode: a single docked conversation in the main arena ---------- */
+.chat-arena {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.chat-arena .term-body {
+  flex: 1;
+  min-height: 0;
+}
+/* ---------- (legacy) chats view styles, kept for the shared chats-head ---------- */
+
+/* in chats view the interaction fills the main panel */
+
+.poc-link:hover {
+  color: #7fe39a;
+}
+
+/* role built-in prompt reference in the agent edit modal */
+.role-default {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--screen);
+}
+.role-default-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+}
+.role-default-head button {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border-2);
+  color: var(--green);
+  border-radius: var(--r-sm);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.role-default-body {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 130px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chip.closed {
+  opacity: 0.55;
+}
+
+/* dashboard: run controls + pipeline-by-stage */
+
+.pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* ---- Findings: expandable + editable ---- */
+
+.finding.open {
+  border-color: var(--border-2);
+}
+
+.fb-k {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-dim);
+}
+
+.fb-sec {
+  margin-bottom: 10px;
+}
+.fb-text {
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* ---- Settings modal (tabbed) — ADR-046 ---- */
+.settings-modal {
+  width: 760px;
+  max-width: 94vw;
+  height: 640px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.settings-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.settings-tabs {
+  flex: 0 0 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 8px;
+  border-right: 1px solid var(--border);
+  background: var(--surface-1, var(--surface-2));
+}
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-tab:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.settings-tab.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px 20px 20px;
+}
+.settings-pane .rp-section:first-child {
+  border-top: 0;
+  padding-top: 6px;
+}
+
+/* compact model listing */
+.model-list {
+  margin-top: 4px;
+}
+.model-list-toggle {
+  background: transparent;
+  border: 0;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.model-list-toggle:hover {
+  color: var(--accent);
+}
+.model-list-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+.model-chip {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-sm);
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+/* MCP server rows + form */
+.mcp-row.off {
+  opacity: 0.55;
+}
+.mcp-flags {
+  display: flex;
+  gap: 16px;
+  margin-top: 6px;
+}
+.mcp-flags .ts-check {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.mcp-empty {
+  font-size: 13px;
+  color: var(--text-dim);
+  line-height: 1.6;
+  border: 1px dashed var(--border-2);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  margin: 6px 0;
+}
+.mcp-empty ul {
+  margin: 6px 0 4px;
+  padding-left: 18px;
+}
+.mcp-empty code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+}
+.mcp-form textarea {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  min-height: 40px;
+  resize: vertical;
+}
+
+/* pipeline presets manager (Settings › Presets) */
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.preset-item {
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.preset-item > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.preset-item > summary::-webkit-details-marker {
+  display: none;
+}
+.preset-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.preset-count {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.preset-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.preset-roster {
+  border-top: 1px solid var(--border-2);
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.preset-stage {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.preset-stage-role {
+  font-family: var(--font-ui);
+  color: var(--text);
+  min-width: 150px;
+}
+.preset-stage-model {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* test-configuration modal (Dashboard) */
+.cfgtest-modal {
+  width: min(620px, 92vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.cfgtest-body {
+  padding: 12px 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+.cfgtest-section {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-dim);
+  margin: 12px 0 4px;
+  border-top: 1px solid var(--border-2);
+  padding-top: 8px;
+}
+.cfgtest-section:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+.cfgtest-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.cfgtest-row.muted {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.cfgtest-name {
+  font-family: var(--mono);
+  color: var(--text);
+  min-width: 150px;
+}
+.cfgtest-detail {
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.cfgtest-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 700;
+  flex: none;
+}
+.cfgtest-dot.ok {
+  color: #1f8f4e;
+  background: color-mix(in srgb, #1f8f4e 18%, transparent);
+}
+.cfgtest-dot.fail {
+  color: var(--danger, #e5534b);
+  background: color-mix(in srgb, var(--danger, #e5534b) 18%, transparent);
+}
+.cfgtest-dot.warn {
+  color: #b8860b;
+  background: color-mix(in srgb, #d9a406 20%, transparent);
+}
+.cfgtest-dot.running {
+  color: var(--text-dim);
+  background: var(--border-2);
+}
+.cfgtest-empty {
+  color: var(--text-dim);
+  font-size: 13px;
+  padding: 10px 0;
+}
+.cfgtest-summary {
+  margin-top: 14px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+}
+.cfgtest-summary.ok {
+  color: #1f8f4e;
+  background: color-mix(in srgb, #1f8f4e 12%, transparent);
+}
+.cfgtest-summary.warn {
+  color: #b8860b;
+  background: color-mix(in srgb, #d9a406 14%, transparent);
+}
+.cfgtest-foot {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-2);
+}
+
+/* per-agent MCP picker (spawn modal) */
+.mcp-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mcp-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  font-size: 13px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.mcp-pick.on {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.mcp-pick-t {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.mcp-warn {
+  color: var(--amber, #d19a66);
+  margin-top: 6px;
+}

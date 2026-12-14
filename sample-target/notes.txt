@@ -1,0 +1,4 @@
+sample-target demo notes
+
+This file is the default target of the /read endpoint, which is deliberately vulnerable to path
+traversal (see README.md). It contains nothing sensitive.

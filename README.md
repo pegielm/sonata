@@ -1,0 +1,881 @@
+# sonata
+
+sonata is a locally run orchestrator for teams of AI penetration-testing agents. You describe an
+engagement: a target, its source code if you have it, and the scope you are authorized to test. A
+pipeline of role-specialized agents then works through it. They map the target, plan the tests, research
+vulnerabilities, validate them with real proof-of-concept runs and write the report. Every agent
+conversation streams into a web UI, and risky or out-of-scope actions pause for your approval. Everything
+the agents produce is stored as plain Markdown files that you can read and edit.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-agent-map-dark.png">
+  <img src="assets/screenshots/hero-agent-map-light.png" alt="Agent map: a running engagement with dozens of agents and who spawned whom">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-data-graph-dark.png">
+  <img src="assets/screenshots/hero-data-graph-light.png" alt="Pentest data graph: endpoints, surfaces, components, evidence and findings the agents recorded, linked together">
+</picture>
+
+> **Authorized use only.** sonata runs AI agents that execute shell commands, send network traffic and
+> attempt to exploit vulnerabilities against the targets you give it. Use it only on systems you own or
+> for which you have explicit, written permission to test. Unauthorized testing is illegal in most
+> jurisdictions. AI agents make mistakes: they can misread scope, run unexpected commands or report false
+> findings. You are responsible for supervising them, for the configuration you choose (autonomy level,
+> approval toggles, scope) and for every action taken on your behalf. The software is provided "as is",
+> without warranty of any kind; see [LICENSE](LICENSE).
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Core concepts](#core-concepts)
+- [Security model](#security-model)
+- [CLI reference](#cli-reference)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Project layout](#project-layout)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Features
+
+- **Role-based agent pipeline.** Analysis, planning, research, validation and reporting are separate
+  roles. A role decides which tools an agent gets, so the separation is enforced by the platform rather
+  than only by the prompt. For example, a vulnerability researcher in a white-box engagement has no
+  shell and cannot mark its own findings as validated.
+- **Three engagement modes.** `pentest` is white-box, with source code. `bugbounty` is black-box, with a
+  live target only. `ctf` runs a swarm of solvers that share a blackboard.
+- **Five agent runtimes behind one interface:** Claude (Claude Agent SDK), GitHub Copilot, OpenAI Codex,
+  Cursor, and a built-in agent loop for any OpenAI-compatible API (OpenAI, DeepSeek, OpenRouter, Groq,
+  Ollama, Gemini, ...). You choose a runtime and model for each agent and can mix them within one
+  engagement.
+- **Human in the loop.** Risky commands, state-changing HTTP requests and out-of-scope traffic are
+  escalated for approval. Three autonomy levels plus independent approval toggles control how much is
+  decided automatically.
+- **Scope enforcement.** sonata checks every shell command, HTTP request and browser navigation against
+  the engagement scope: hosts, ports, wildcards and CIDR ranges.
+- **Evidence-backed findings.** A finding counts as validated only when it links captured target output,
+  such as an `http_request` evidence record or recorded command output. CTF flags are accepted only when
+  they appear verbatim in real execution output.
+- **Optional orchestrator mode.** A coordinating agent reviews every spawn, finish and urgent record
+  through a persistent queue.
+- **Helper subagents.** Any acting agent can hand off a short, bounded task to a helper. Helpers cannot
+  spawn further agents.
+- **Plain-file knowledge store.** Findings, plans, evidence and the report are Markdown files with YAML
+  frontmatter under the engagement's `outputs/` directory.
+- **Reports and export:** SARIF 2.1.0, JSON, CSV, Markdown and a self-contained HTML report, plus a
+  run timeline.
+- **Headless and CI use.** `sonata engage` runs an engagement without the UI. `sonata bench` scores runs
+  against a benchmark suite.
+- **Guided setup and preflight.** A setup agent can configure an engagement with you. A deterministic
+  preflight check reports configuration problems before launch.
+- **Budgets and limits:** token, time, agent-count and concurrency limits per engagement.
+- **Optional extras:** a Docker execution sandbox, a Playwright browser tool, OpenTelemetry tracing,
+  and OS keyring storage for API keys.
+
+---
+
+## Requirements
+
+| Component | Version | Needed for |
+|---|---|---|
+| Python | 3.11 or newer | the backend (always) |
+| Node.js + npm | 18 or newer | building or developing the web UI |
+| Docker | any recent | optional: the container image and the execution sandbox |
+
+At least one agent runtime must be usable:
+
+| Runtime | What it needs |
+|---|---|
+| `claude` | The `claude` CLI on `PATH` and logged in, or a Claude connection in Settings with an API key |
+| `copilot` | The GitHub `copilot` CLI installed and logged in (a Copilot subscription) |
+| `codex` | A Codex login (`codex login`); the Python SDK is installed with the backend |
+| `cursor` | The `cursor-agent` CLI installed and logged in (or an API key on a Cursor connection) |
+| `openai` | An API key for any OpenAI-compatible endpoint, or a local Ollama |
+
+The backend installs the Python packages for all five runtimes. The vendor CLIs and logins are the only
+external pieces. Run `sonata doctor` to see which runtime CLIs it can find on your machine.
+
+sonata runs on Linux, macOS and Windows. On Windows, agents can run commands through Git Bash, a native
+`bash`, WSL, `cmd` or PowerShell (see [Agent shells](#agent-shells)).
+
+---
+
+## Installation
+
+You can install sonata in one of three ways. Each of them ends with sonata serving the API and the UI on
+**http://127.0.0.1:8000**.
+
+### 1. Install scripts (recommended)
+
+Use this if you want agents to run natively with your own tools and logged-in CLIs.
+
+```bash
+git clone https://github.com/pegielm/sonata.git
+cd sonata
+./install.sh     # Windows: install.bat
+./start.sh       # Windows: start.bat     -> http://127.0.0.1:8000
+./stop.sh        # Windows: stop.bat
+```
+
+- **install** checks Python and Node, creates `backend/.venv` and installs the backend in editable mode,
+  which provides the `sonata` command. It then runs `npm ci` and builds the UI into `frontend/dist`. You
+  can safely run it again. Options: `--prod` (no test dependencies), `--no-frontend` (skip Node; API
+  only).
+- **start [PORT]** runs one process that serves the API and the built UI. `start --dev [PORT]` runs the
+  backend plus the Vite dev server with hot reload on http://localhost:5173. `--host` and `--open` are
+  passed through. `start.sh` stays in the foreground, so Ctrl-C stops it. `start.bat` opens its own
+  console window.
+- **stop [PORT]** stops the instance recorded in `data/sonata.pid`. It then stops anything still
+  listening on the backend port, and on `:5173` in dev mode.
+
+If the scripts are not executable after cloning, run them with `bash ./install.sh`. If you have `make`,
+the same steps are `make install`, `make start`, `make dev`, `make stop` and `make test`. `make help`
+lists all targets.
+
+### 2. Docker
+
+Use this for an isolated, disposable instance.
+
+```bash
+docker compose up -d --build      # build the image and start it
+docker compose logs sonata        # shows the one-time login URL
+docker compose down               # stop; the data volume is kept (add -v to delete it)
+```
+
+- The image builds the UI, installs the backend as a package and runs as a non-root user (uid 10001).
+  It keeps state in the `sonata-data` volume, mounted at `/data`.
+- Token authentication is always on in the container, because the container binds `0.0.0.0`
+  internally. Set `SONATA_TOKEN` in your shell or in a `.env` file to choose the token. Otherwise a random
+  token is generated at each start and the login URL is printed in the log.
+- The published port is bound to `127.0.0.1`. Set `SONATA_PORT` to change the host port. Read the
+  comment in `docker-compose.yml` before you bind it to other interfaces.
+- **Only the `openai` (OpenAI-compatible) runtime works out of the box.** The Claude, Copilot, Codex and
+  Cursor CLIs are not in the image; the header of the [Dockerfile](Dockerfile) shows how to extend it.
+  The image also has only a minimal toolset (`curl` and `git`). Add the pentest tools you need in a
+  derived image.
+- To test local source code, uncomment the bind mount in `docker-compose.yml` and use
+  `/workspace/target` as the engagement's working directory.
+
+### 3. Manual
+
+```bash
+cd backend
+python -m venv .venv && . .venv/bin/activate    # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"                         # provides `sonata`; plain `-e .` skips test dependencies
+cd ../frontend && npm ci && npm run build       # optional: build the UI into frontend/dist
+sonata                                          # http://127.0.0.1:8000
+```
+
+- [uv](https://docs.astral.sh/uv/) works with the same `pyproject.toml`:
+  `uv venv && uv pip install -e ".[dev]"`, then `uv run sonata`.
+- Optional extras: `".[browser]"` adds the Playwright browser tool (then run
+  `python -m playwright install chromium`). `".[otel]"` adds OpenTelemetry tracing. `".[keyring]"`
+  stores API keys in the OS credential vault.
+- A regular (non-editable) install works from any directory, but it has no checkout to write into. Set
+  `SONATA_DATA_DIR`, and set `SONATA_UI_DIR` to serve a built UI. `sonata test` and `sonata --frontend`
+  need a source checkout and tell you so. sonata is not published on PyPI.
+- Do not run uvicorn with `--reload`, because the long-lived agent and WebSocket tasks block its reload.
+
+---
+
+## Quick start
+
+1. **Install and start** sonata (see above) and open http://127.0.0.1:8000.
+2. **Add a connection.** Open **Settings → AI connections** and add a connection for the runtime you want
+   to use, for example an OpenAI-compatible endpoint with its base URL and API key. Press **Test** to
+   check it. CLI-based runtimes (Claude, Copilot, Codex, Cursor) use your existing CLI login.
+3. **Create an engagement.** Create a new pentest, then either fill in the form or let the setup agent
+   guide you. For a first run, use the bundled vulnerable demo app:
+   - mode: `pentest`
+   - working directory: the absolute path of `sample-target/` in your checkout
+   - target: `http://127.0.0.1:5000`. If you want validators to run proofs of concept against it, start
+     it first with `pip install flask pyjwt && python sample-target/app.py`. Preferably install the
+     dependencies in a separate virtual environment.
+   - scope: `127.0.0.1:5000`
+4. **Configure the roster.** In **Overview**, choose a runtime and model for each stage, then use the
+   test-configuration button to check every seat.
+5. **Launch** the first stage (`code-analysis`). With the default `supervised` autonomy, each agent asks
+   before it hands off to the next stage and before risky actions. Answer in the agent's window.
+6. **Review the results** under **Vulnerabilities** and **Report**, or read the Markdown files in
+   `sample-target/outputs/`. Export from the Overview page.
+
+> The sample target is deliberately insecure. It binds `0.0.0.0` with Flask debug mode enabled. Run it
+> only on a machine and network you trust, and stop it when you are done.
+
+---
+
+## Configuration
+
+### Connections, models and MCP servers
+
+You configure these in the UI under **Settings**. They are stored in the local SQLite database, not in
+environment variables.
+
+- **AI connections:** one entry per provider (kind, base URL, API key, default model). **Test** verifies
+  the key and fetches the live model list where the provider supports it. API keys are encrypted at rest
+  (see [Secrets at rest](#secrets-at-rest)). A key field can also hold `env:NAME`. sonata then reads the
+  key from the environment variable `NAME` when it is used.
+- **MCP servers:** external Model Context Protocol servers (stdio, SSE or HTTP) that you attach to
+  individual agents. The `claude`, `copilot` and `codex` runtimes support them. The `cursor` and `openai`
+  runtimes do not support MCP yet, and sonata shows a note if you attach a server to one of them.
+- **Agent configuration and presets:** reusable agent blueprints and saved pipeline rosters. A roster
+  sets the runtime, model, role, prompt, reasoning effort and MCP servers for each stage.
+- **Per-seat reasoning effort** (`low`, `medium`, `high`) applies on runtimes and models that support it.
+
+### Environment variables
+
+Every variable is optional, and the defaults suit a local checkout. The bind address and port are
+command-line flags (`sonata --host H --port N`), not environment variables.
+
+**Core**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SONATA_DATA_DIR` | unset | One writable root for state: `app.db`, `secret.key` and `pentests/` (app-owned workspaces) are created inside it. When unset, a checkout uses `<repo>/data/app.db` and `<repo>/.pentests/`. |
+| `PENTEST_DB` | `<repo>/data/app.db` | Exact path of the SQLite database. Takes precedence over `SONATA_DATA_DIR` for the database file. |
+| `SONATA_UI_DIR` | `<repo>/frontend/dist` | Directory of a built UI to serve (must contain `index.html`). |
+| `SONATA_TOKEN` | unset | API token. If it is unset and the bind is loopback, no token is required. If it is unset and the bind is non-loopback, a random token is generated. See [API authentication](#api-authentication). |
+| `SONATA_HOST` | `127.0.0.1` | Bind host that the auth layer assumes when the app is started without the `sonata` command (for example `uvicorn app.main:app`). |
+| `SONATA_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` header names accepted in loopback (no-token) mode. |
+| `SONATA_SECRET_BACKEND` | auto | Forces the secrets-at-rest backend: `keyring`, `dpapi`, `keyfile` or `none`. |
+| `SONATA_SHELL` | auto | Explicit path to the shell executable agents use by default. Overrides the **Agent shells** setting. |
+| `SONATA_LESSONS_ENABLED` | on | Set to `0`, `false`, `no` or `off` to disable cross-engagement lessons regardless of the UI setting. |
+| `SONATA_LESSONS_DIR` | `~/.sonata/lessons` | Where cross-engagement lessons are stored. |
+| `SONATA_LAZY_MODELS` | `1` | Set to `0` to stop sonata from fetching model metadata (context window, effort levels) from an OpenAI-compatible provider in the background. |
+| `SONATA_BACKEND_PORT` | `8000` | Read only by the Vite dev server: where it proxies `/api` and `/ws`. `sonata --frontend --port N` sets it for you. |
+| `PENTEST_BRIDGE_PORT` | the `--port` value | Port the Codex/Cursor tool bridge calls back on. `sonata` sets it automatically. You only need it if you start uvicorn yourself on a non-default port. |
+| `CURSOR_AGENT_BIN` | auto | Path to the `cursor-agent` executable, if it is not on `PATH`. |
+
+**Docker sandbox** (see [Sandbox](#sandbox))
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SONATA_SANDBOX_IMAGE` | `kalilinux/kali-rolling` | Default sandbox image for engagements that do not set one. |
+| `SONATA_SANDBOX_MEMORY` | `4g` | Container memory limit. |
+| `SONATA_SANDBOX_PIDS` | `1024` | Container process limit. |
+| `SONATA_SANDBOX_READONLY_ROOT` | off | `1` makes the container root filesystem read-only by default (with writable tmpfs mounts). |
+| `SONATA_SANDBOX_HOME` | `/home/sonata` | Home directory of agent CLIs inside the container. |
+| `SONATA_SANDBOX_CREDS` | unset | `none` disables every CLI credential-file mount into the container. |
+| `SONATA_SANDBOX_CREDS_<RUNTIME>` | per runtime | Comma-separated credential files (relative to your home directory) to mount for one runtime, or `none`. |
+| `SONATA_SANDBOX_NATIVE`, `SONATA_SANDBOX_NATIVE_<RUNTIME>` | on | `0` stops all CLI-based runtimes, or one of them, from running inside the container. |
+
+**Tracing** (requires the `otel` extra)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Enables OpenTelemetry export of spans and metrics to this OTLP endpoint. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | HTTP | `grpc` selects the gRPC exporter. |
+| `OTEL_SERVICE_NAME` | `sonata` | Service name reported to the collector. |
+| `SONATA_TRACING` | off | `1` enables tracing to the console when no OTLP endpoint is set (for local debugging). |
+| `SONATA_TRACE_CONTENT` | off | `1` adds truncated tool-call arguments to spans. These can contain commands, hosts or credentials. |
+
+Prompts, model output and tool output are never recorded in traces.
+
+**Other components**
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `SONATA_PORT` | `docker-compose.yml` | Host port published by Docker Compose (default `8000`). |
+| `SONATA_BENCH_PYTHON` | `sonata bench` | Python interpreter substituted for `{python}` in benchmark target commands (default `python`). |
+
+Agent runtimes also read their vendors' own variables, such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`CURSOR_API_KEY` and `GH_TOKEN`. sonata removes provider credentials from the environment of the commands
+that agents run.
+
+### Global settings
+
+**Settings** in the UI also controls the following:
+
+- model tiers, display options and the "open in terminal" command
+- automatic context compaction for the built-in loop
+- the conclude fallback: after an abnormal turn end with nothing recorded, the agent is asked once to
+  record what it confirmed
+- cross-engagement lessons
+- per-model prices for the cost estimate
+- automatic resume of autonomous engagements after a restart
+- agent shells
+
+---
+
+## Core concepts
+
+### Engagements and modes
+
+An engagement (called a "pentest" in the UI and API) holds the target, scope, roster, autonomy settings,
+budgets and all results. Each engagement has a mode:
+
+| Mode | Input | Pipeline |
+|---|---|---|
+| `pentest` | Source code (working directory), optionally a live target | analysis → plan → research → validation → report |
+| `bugbounty` | A live target, no source | recon → plan → active hunting → validation → report |
+| `ctf` | A challenge (files and/or a live service) and a flag format | analysis → coordinator → N solvers → flag |
+
+An engagement can list several targets, and each one is treated as its own application. A **managed
+target** has a start command, an optional stop command, and a health URL or TCP check. With one
+configured, sonata starts, stops and health-checks the target so that validators always have a live
+endpoint.
+
+### Role pipeline
+
+Each stage spawns the next one itself. The roles, and what the platform allows each one to do:
+
+| Role | Purpose | Notable restrictions |
+|---|---|---|
+| `code-analysis` | Maps the source: components, endpoints, attack surfaces, a ranked index of security-relevant files | Records data only; cannot report findings |
+| `device-overview` | Maps a device or system (firmware, services) | Records data only |
+| `recon-explorer` | Black-box recon of a live target, including web research | Maps, does not exploit |
+| `attack-surface-planner` | Writes a test plan for each attack surface | Can spawn only researchers |
+| `vulnerability-researcher` | Finds vulnerabilities and reports them as `open` findings | In `pentest` mode: no shell or file writes (static analysis). In `bugbounty` mode: becomes an active black-box hunter with a shell |
+| `skeptic` (optional) | Tries to refute a batch of findings from the source before validation | Source only: no shell, writes or network |
+| `validator` | Reproduces one finding with a real proof of concept and marks it `validated`, `refuted` or `needs-info` | Validation requires linked evidence of captured output |
+| `reporter` | Writes the final report and critiques the findings | No shell; writes only through `record_data` |
+| `retester` | Re-runs a validated finding's recorded reproduction against the current target and reports `fixed`, `still-vulnerable` or `inconclusive` | Cannot change the finding's status |
+| `ctf-coordinator` | Plans the CTF swarm and launches the configured number of solvers | No exploit tools |
+| `solver` | Solves the CTF challenge and records the flag | Flags must pass the provenance gate |
+| `setup` | Guided configuration of a draft engagement | Configuration tools only; cannot act on the target |
+| `helper` | A short, bounded task for another agent (see below) | Cannot spawn agents |
+
+Each runtime enforces these restrictions with the strongest mechanism it offers: disallowed tools,
+permission handlers or read-only sandboxes. The `cursor` runtime has no verified read-only mode, so sonata
+refuses to run a shell-restricted role on it rather than run it unconfined.
+
+```mermaid
+flowchart LR
+    CA["code-analysis<br/><sub>maps the source</sub>"] --> PL["attack-surface-planner<br/><sub>test plan per surface</sub>"]
+    PL --> R1["researcher<br/><sub>surface A</sub>"]
+    PL --> R2["researcher<br/><sub>surface B</sub>"]
+    PL --> R3["researcher<br/><sub>surface …</sub>"]
+    R1 --> V1["validator<br/><sub>findings of surface A</sub>"]
+    R2 --> V2["validator<br/><sub>findings of surface B</sub>"]
+    R3 --> V3["validator<br/><sub>…</sub>"]
+    V1 --> RP["reporter"]
+    V2 --> RP
+    V3 --> RP
+    R1 -. "spawn_subagent" .-> H["helper<br/><sub>short task</sub>"]
+    subgraph shared ["Shared by every agent"]
+        direction TB
+        KS[("knowledge store<br/>findings · data · evidence")]
+        LT[("loot<br/>credentials · secrets")]
+        BB[("blackboard<br/>per surface")]
+    end
+```
+
+The diagram shows `pentest` mode. In `bugbounty` mode `recon-explorer` replaces `code-analysis` and the
+researchers become active hunters. An optional `skeptic` stage can try to refute findings before
+validation; by default each validator does that refutation itself first. Validators work in batches:
+one validator takes all findings of a surface instead of one agent per finding.
+
+Agents cooperate through a **blackboard** of short insights: facts, dead ends, primitives, intents and
+"stuck" notes. In `ctf` mode the whole swarm shares one board. In `pentest` and `bugbounty` modes each
+attack surface has its own board. **Loot** (credentials, secrets, flags and internal-host facts) is shared
+across the whole engagement, so a credential found on one surface is offered wherever a login exists.
+
+### Autonomy and approvals
+
+Each engagement has an autonomy level:
+
+| Level | Phase hand-offs | Escalated actions | Agent questions (`ask_user`) |
+|---|---|---|---|
+| `supervised` (default) | Ask, unless **auto-proceed** is on | Always wait for you | Wait for you |
+| `assisted` | Advance automatically | Approved automatically only when the policy rates them safe; otherwise wait for you | Wait for you |
+| `autonomous` | Advance automatically | Same as `assisted` | Answered automatically by the overseer or from your standing instructions. Questions that need a human (missing credentials, destructive actions, doubts about scope or legality) stay pending for you |
+
+Independent toggles override the level for their own category, at every level including `supervised`:
+
+- **Auto-approve risky actions** (`auto_approve_risky`) covers destructive, privileged, persistence or
+  unparseable commands, and every state-changing HTTP request (POST, PUT, PATCH, DELETE, ...).
+  It is off by default. Turn it on only if you understand the consequences.
+- **Auto-approve out-of-scope traffic** (`auto_approve_out_of_scope`) covers requests to destinations
+  outside the scope. A risky command to an out-of-scope host needs both toggles.
+- **Auto-answer questions** (`auto_answer_questions`) is on by default only at the `autonomous` level.
+- **HTTP write policy** (`http_write_policy`: `in-scope`, `ask` or `always-ask`) decides how POST, PUT and
+  PATCH are treated while the risky toggle is off.
+- **Allow-listed rules** (`allowed_rule_ids`): a request that was escalated only by rules you approved in
+  advance is approved automatically.
+
+```mermaid
+flowchart TD
+    A["Agent wants to run a command<br/>or send an HTTP request"] --> B["Command policy + scope check"]
+    B -->|"nothing escalated"| RUN["Runs"]
+    B -->|"escalated"| C{"Every escalated dimension covered<br/>by an enabled toggle?"}
+    C -->|"yes"| AUTO["Approved automatically<br/>and logged"]
+    C -->|"no"| D{"Escalated only by<br/>allow-listed rules?"}
+    D -->|"yes"| AUTO
+    D -->|"no"| E{"Autonomy level"}
+    E -->|"supervised"| ASK["Waits for you"]
+    E -->|"assisted / autonomous"| F{"Policy rates it safe?"}
+    F -->|"yes"| AUTO
+    F -->|"no"| ASK
+    AUTO --> RUN
+    ASK -->|"approve"| RUN
+    ASK -->|"deny"| NO["Denied; the agent is told why"]
+```
+
+The two dimensions are independent: **auto-approve risky actions** covers what the action does,
+**auto-approve out-of-scope** covers where it goes.
+
+Shell commands are classified by a policy engine that tokenizes POSIX shell, PowerShell and `cmd` syntax,
+not by a single regular expression. Anything it cannot parse is escalated. Every automatic decision is
+published in the session and appended to `outputs/work/autonomy-log.jsonl`. At the `assisted` and
+`autonomous` levels a watchdog nudges stalled agents. At the `autonomous` level it also fills gaps in the
+pipeline.
+
+### Overseer and orchestrator mode
+
+The **overseer** is an optional assistant session for an engagement. It can launch agents, pause
+spawning, toggle the phase gate and answer agents' questions from your standing instructions.
+
+**Orchestrator mode** (`orchestrator_mode`, off by default) puts the overseer in charge of the pipeline:
+
+- Every pipeline spawn and every agent's spawn request becomes a **proposal** in a persistent queue. The
+  orchestrator approves, modifies, rejects or hands over each proposal. If it does not decide within
+  `orchestrator_decision_timeout_s` (default 180 s; 0 means never), the proposal proceeds by the normal
+  pipeline rule.
+- Agent finish digests, blocked questions and urgent records (critical findings, new credentials) are
+  also queued for review. Agents never block while they wait for the orchestrator.
+- The orchestrator can have its own token budget (`orchestrator_token_budget`), so that coordination
+  cannot use up the workers' budget.
+- You can see and override its decisions in the UI.
+
+```mermaid
+sequenceDiagram
+    participant A as Pipeline / agents
+    participant Q as Orchestrator queue
+    participant O as Orchestrator
+    participant U as You (UI)
+    A->>Q: spawn proposal (role, brief, target)
+    Note over A: keeps working, never blocks
+    A->>Q: finish digest (findings, loot, data)
+    Q->>O: one batched turn: state note, proposals, digests
+    O->>Q: approve / modify / reject / hand over
+    alt no decision within the timeout
+        Q->>A: proceeds by the normal pipeline rule
+    end
+    U->>Q: override any decision
+```
+
+### Helper subagents
+
+Every acting agent, and the orchestrator, has a `spawn_subagent` tool. It starts a short-lived **helper**
+for one bounded task, such as summarizing a file or testing a single hypothesis, while the parent keeps
+working. Helpers:
+
+- inherit the engagement's scope, approval policy, autonomy and sandbox, and by default the parent's
+  runtime
+- have the normal acting tools but cannot spawn further agents
+- are stopped when their parent stops
+
+Limits are `helper_token_budget`, `helper_max_steps`, `helper_max_active` (per parent) and
+`helper_max_total` (per engagement). With `orchestrator_gates_helpers` on, helper spawns also go through
+the orchestrator as proposals.
+
+### Agent tools
+
+Besides the role tools (`record_data`, `report_finding`, `validate_finding`, ...) and `ask_user`, acting
+agents can use:
+
+- **Shell** (`run_shell`, and `run_powershell` on Windows hosts), subject to the command policy and the
+  scope.
+- **`http_request`:** an HTTP client that stores the exact request and response as evidence. It returns
+  an `evidence_id` for validators to cite.
+- **`raw_http_request`:** sends exact bytes over a TCP or TLS socket, for request smuggling and similar
+  wire-level tests. It is scope-checked and records evidence in the same way.
+- **`browser`** (optional and experimental; needs the `browser` extra and Chromium): a headless Chromium
+  for DOM XSS, single-page apps and login flows. Navigations are scope-checked. Out-of-scope requests
+  from the page are blocked and reported.
+- **Loot**, **blackboard**, **target status** (managed target), and **web fetch/search** where the
+  runtime provides them.
+
+### Agent shells
+
+sonata picks a default shell for agents on each host. On Windows it tries Git Bash, then a non-WSL
+`bash`, then WSL, then `cmd`. On Linux and macOS it uses `bash`, or `/bin/sh` if `bash` is missing. In
+**Settings → Agent shells** you can list the shells agents may choose from (`auto`, `wsl`, `git-bash`,
+`bash`, `cmd`, `powershell`). The first one in the list is the default. You can also turn the separate
+PowerShell tool on or off there. `SONATA_SHELL` overrides the default with an explicit executable, and
+`sonata doctor` reports which shells it detected.
+
+### Scope
+
+sonata parses the engagement's targets and free-text scope into explicit rules: exact hosts, `*.wildcard`
+subdomains, IP addresses, CIDR ranges and exclusions. Each rule can be limited to specific ports
+(`host:8080`, `10.0.0.5:80,443`, `host:8000-8099`). A URL target without a port means ports 80 and 443.
+Bare hosts, IPs, wildcards and CIDRs cover all ports.
+
+Hosts and ports are extracted from shell commands and URLs without DNS lookups. Any contact outside the
+scope is escalated to you, or handled by the out-of-scope toggle; it is never silently allowed. A few
+package and source-code hosts are allow-listed. If no scope is defined, nothing is blocked.
+
+### Data, findings and loot
+
+Each engagement has a workspace. This is its working directory if you set one. Otherwise it is an
+app-owned directory under `.pentests/<id>/` (or `$SONATA_DATA_DIR/pentests/<id>/`). Agents write
+everything under `<workspace>/outputs/`:
+
+| Path | Contents |
+|---|---|
+| `outputs/overview/` | Maps of the code, device or target |
+| `outputs/attack-surface/` | Test plans |
+| `outputs/findings/` | Findings (severity, CVSS, CWE, location and status in the frontmatter) |
+| `outputs/validation/` | Proofs of concept and validation evidence |
+| `outputs/evidence/` | Captured HTTP exchanges and browser evidence |
+| `outputs/final/` | The final report |
+| `outputs/loot.json` | Engagement-wide loot (values are redacted in the UI and in exports unless you reveal them) |
+| `outputs/checkpoints/` | Conversation checkpoints (built-in loop only) |
+| `outputs/work/` | The autonomy log and other working files |
+
+The files are the source of truth. If you edit one in your editor, the UI shows the change. The **Pentest
+Data** and **Vulnerabilities** tabs are editable views over the same files. Duplicate findings are
+detected by a fingerprint of bug class, file and sink. `sonata audit` and the integrity endpoint report
+contradictions in the stored findings.
+
+Other engagement features:
+
+- **Coverage:** shows which high-ranked source files from the analysis index were examined.
+- **Lessons:** short technique notes that are offered to later engagements. They are created only from
+  validated findings, with target names, hosts and secrets removed. You can turn them off.
+- **Retest:** re-runs a validated finding against the current target.
+- **Checkpoints:** fork, revert or merge conversations (built-in loop only).
+- **Transcripts:** every session is saved to `transcript.jsonl`. After a restart the UI replays it, and
+  you can resume an unfinished session by sending it a message.
+
+### Budgets and limits
+
+Budgets are optional and unlimited by default. The available limits are:
+
+- `token_budget` (whole engagement) and `agent_token_budget` (per agent)
+- `time_budget_min` (active time only)
+- `max_agents`, `max_concurrent` (extra spawns are queued), `spawn_delay_s` and `max_turns`
+- `max_spawn_depth` and `max_agents_per_role`
+- `max_validators_per_parent` (default 2) and `max_validations_per_finding` (default 2)
+
+Agents are told to wrap up when they reach 85 % of a budget. The Overview shows usage and an estimated
+cost.
+
+### Guided setup and preflight
+
+When you create an engagement, you can configure it with a **setup agent**. The engagement stays a
+**draft**, in which only the setup session can run. Meanwhile the agent proposes a configuration,
+confirms authorization and scope with you, and resolves preflight problems.
+
+**Preflight** is a deterministic check that makes no model calls. It finds problems such as:
+
+- missing targets, or a scope that does not cover its target
+- gaps in the roster, or runtimes that are not logged in
+- budgets too small to reach validation
+- a sandbox configured without Docker
+
+Most problems come with a one-click fix. **Live verification** goes further. It makes one real model
+round trip per seat and checks every attached MCP server, the tool bridge, workspace write access, the
+managed target and the sandbox.
+
+Preflight runs at launch, where blocking errors on the first stage refuse the launch unless you force
+it. It also runs in `sonata engage`, and you can run it on its own with `sonata preflight` or
+`POST /api/preflight`.
+
+### Reports and export
+
+The reporter writes the final report into `outputs/final/`, and the **Report** tab displays it. You can
+export from the Overview page or via `GET /api/pentests/{id}/export?format=...`:
+
+| Format | Notes |
+|---|---|
+| `sarif` | SARIF 2.1.0, one rule per CWE, one result per finding |
+| `json` | Stable `sonata.export/v1` document |
+| `csv` | One row per finding; cells are protected against spreadsheet formula injection |
+| `markdown` | Standalone report |
+| `html` | A single self-contained file (inline CSS, no scripts, no external requests). All text from the target is escaped. To get a PDF, print it from a browser. |
+
+`GET /api/pentests/{id}/export/timeline?format=markdown|json` exports the run's timeline, built from the
+transcript.
+
+### Web UI
+
+The web UI has these views:
+
+- **Overview:** roster, settings, autonomy, usage, coverage, lessons, managed target and export.
+- **Agents:** floating windows or a chat layout. Each agent has slash commands (such as `/compact`,
+  `/fork` and `/clear`), a context-usage meter, live shell output and an operator terminal.
+- **Pentest Data**, **Vulnerabilities** and **Report**.
+- **Agent map:** shows which agent spawned which.
+- **Overseer**.
+- **Solution** and **Blackboard** (CTF mode only).
+
+A **pause all** button interrupts every live turn while keeping sessions alive. **Exit** stops everything
+and shuts down the backend.
+
+---
+
+## Security model
+
+The API can make agents run arbitrary commands on the host, so treat access to it as shell access.
+
+### API authentication
+
+- **Loopback mode** is the default: the server is bound to `127.0.0.1` and `SONATA_TOKEN` is unset. No
+  token is needed, but:
+  - the `Host` header must be a loopback name (a defence against DNS rebinding)
+  - state-changing requests and WebSocket upgrades must come from a loopback origin
+  - connections from non-loopback client addresses are refused
+- **Token mode** applies when `SONATA_TOKEN` is set, or when the server is bound to a non-loopback
+  address. In the second case, a random token is generated and a login URL is printed once. Every request
+  then needs either `Authorization: Bearer <token>` or the `HttpOnly`, `SameSite=Strict` session cookie
+  that the login URL sets. Cookie-authenticated state-changing requests must also come from a same-origin
+  or loopback page.
+- `GET /api/health` is always open. The internal tool bridge used by the Codex and Cursor runtimes uses
+  its own per-session tokens.
+
+If you expose sonata beyond localhost, set a strong `SONATA_TOKEN` and put TLS in front of it.
+
+### Secrets at rest
+
+sonata encrypts provider API keys and MCP server secrets in the database. It uses the first available
+backend:
+
+1. the OS keyring (requires the `keyring` extra)
+2. Windows DPAPI
+3. a Fernet key file (`secret.key` next to the database, created with mode 0600)
+
+If none of these is available, values are stored in plain text, and the database file's permissions are
+the only protection. Loot values are redacted in the UI, exports and reports unless you reveal them.
+Provider credentials are removed from the environment of the commands that agents and the managed target
+run.
+
+### Sandbox
+
+By default (`sandbox: off`), agent commands run directly on the host, in the engagement workspace, as
+your user. Use a dedicated machine or virtual machine for engagements you do not fully trust.
+
+The optional Docker sandbox (`sandbox: docker`, set per engagement) runs agent shell commands inside one
+long-lived container per engagement. With the `worker` image, the CLI-based runtimes run inside it too.
+The container:
+
+- drops all capabilities except `NET_RAW` and `NET_BIND_SERVICE`
+- sets `no-new-privileges`
+- applies memory and process limits
+- mounts only the workspace, plus the CLI runtimes' credential files as read-only
+
+The Docker socket is never mounted. If Docker is unavailable, commands are refused rather than run on the
+host. `sandbox_network` selects `bridge` (default), `none` or `host`. With `sandbox_strict` on, sonata
+refuses workers that cannot be containerized.
+
+Build the images with `make sandbox-image` or `make worker-image`. The `tools` image contains pentest
+tools. The `worker` image adds Node and the Claude CLI. The install steps for the other vendor CLIs are
+left commented out in [docker/sandbox/Dockerfile](docker/sandbox/Dockerfile) because they are not
+verified.
+
+> The Docker sandbox is **experimental**. Unit tests cover it against a simulated Docker CLI, but it has
+> not been verified end to end with every runtime.
+
+### Scope enforcement
+
+The scope checks (see [Scope](#scope)) are heuristic. They parse hosts and ports out of commands and URLs
+without resolving DNS. They catch accidental out-of-scope traffic, but they are not a network firewall.
+For hard isolation, combine them with the sandbox (`sandbox_network: none`) or with firewall rules on the
+host.
+
+---
+
+## CLI reference
+
+The `sonata` command is installed with the backend.
+
+| Command | Purpose |
+|---|---|
+| `sonata` (also `sonata run`, `sonata serve`) | Runs the backend: API, WebSocket and the built UI |
+| `sonata test [pytest args]` | Runs the backend test suite (needs a checkout and the `dev` extra) |
+| `sonata doctor` | Checks the environment |
+| `sonata preflight` | Checks an engagement configuration without launching it |
+| `sonata engage` | Runs a headless engagement |
+| `sonata bench` | Runs and scores a benchmark suite |
+| `sonata audit --outputs DIR` | Reports contradictions in an engagement's `outputs/` directory (`--strict` also fails on warnings) |
+
+**Server options:** `--host` (default `127.0.0.1`), `--port` (default `8000`), `--frontend` (also starts
+the Vite dev server on `:5173`) and `--open` (opens the UI in a browser).
+
+**`sonata doctor`** checks:
+
+- Python, Node and the backend dependencies
+- the built UI, a writable data directory and database, and a free port
+- each runtime's CLI and the agent shells
+- Docker and the sandbox image
+- the number of configured connections
+
+It prints OK, WARN or FAIL lines with fix hints and exits with 1 if any check fails. Options: `--online`
+(also tests provider connections), `--json`, `--host` and `--port`.
+
+**`sonata engage`** runs an engagement in-process, without the web server. It answers human gates
+according to `--approve` and follows the engagement until the pipeline is idle or the timeout expires.
+
+```bash
+sonata engage --name demo --dir ./sample-target --target http://127.0.0.1:5000 \
+    --scope 127.0.0.1:5000 --runtime openai --provider <connection-id> --model <model> \
+    --approve safe --timeout 60 --fail-on high
+```
+
+| Option | Meaning |
+|---|---|
+| `--name` (required) | Engagement name |
+| `--mode` | `pentest` (default), `ctf`, `bugbounty` |
+| `--target URL` | Target; repeat for several (the first is the primary target) |
+| `--dir PATH` | Source working directory |
+| `--scope TEXT\|@file` | Scope text, or a file containing it |
+| `--preset NAME` or `--runtime R --model M [--provider ID]` | Roster: a saved preset, or one runtime and model for all stages. The default runtime is `claude`. `--provider` is a connection id for the `openai` runtime |
+| `--flag-format REGEX` | CTF flag format |
+| `--approve never\|safe\|all` | Human-gate policy. `never` denies every escalation. `safe` approves only what the policy rates safe. `all` also approves risky actions, but out-of-scope traffic still needs the engagement's toggle. Default: `never`, or derived from `--autonomy` |
+| `--autonomy LEVEL` | `supervised`, `assisted` or `autonomous` |
+| `--instructions TEXT\|@file` | Standing instructions used to answer agent questions |
+| `--max-agents N`, `--timeout MIN`, `--token-budget N`, `--agent-token-budget N` | Limits |
+| `--orchestrator`, `--orchestrator-timeout S`, `--orchestrator-token-budget N` | Orchestrator mode |
+| `--target-start-cmd CMD`, `--target-health-url URL`, `--target-cwd DIR` | Managed target |
+| `--out DIR` | Output directory (default `./sonata-run-<timestamp>/`) |
+| `--fail-on SEVERITY` | Exit with 2 if a finding at or above `info`, `low`, `medium`, `high` or `critical` is reported |
+| `--json` | Print `summary.json` to stdout at the end |
+| `--force` | Launch even if preflight finds blocking errors |
+| `--keep-running`, `--keep-finished`, `--quiescence S` | Session handling at the end of the run and for finished stages (default quiescence 8 s) |
+
+It writes `report.md`, `findings.json`, `summary.json` and `transcript.jsonl`. Exit codes:
+
+- `0`: completed
+- `2`: a finding at or above `--fail-on` was reported
+- `3`: timeout
+- `4`: error, including blocking preflight errors without `--force`
+
+Provider connections are read from the same database as the server's. Configure them in the UI first, or
+point `PENTEST_DB` or `SONATA_DATA_DIR` at a prepared database.
+
+**`sonata preflight`** takes the same configuration options as `engage` (`--name`, `--mode`, `--target`,
+`--dir`, `--scope`, `--preset`, `--runtime`, `--model`, `--provider`, `--flag-format`, `--autonomy`).
+Alternatively, `--pentest ID` checks a saved engagement. `--probe` contacts each in-scope target once, and
+`--json` gives machine-readable output. It exits with 0 when there are no blocking errors, otherwise 1.
+
+**`sonata bench`** runs each case of a JSON suite through the headless runner and scores it:
+
+- CTF cases: whether the flag was found, and how long it took
+- pentest and bug-bounty cases: recall of the expected findings (matched by CWE and location), extra
+  findings, and the share of findings that were validated
+
+It writes `results.json` and a Markdown table.
+
+```bash
+sonata bench --suite bench/suites/sample.json --dry-run      # validate and print the plan, launch nothing
+sonata bench --suite bench/suites/sample.json --cases sample-target --runtime openai --model <model>
+sonata bench --suite bench/suites/sample.json --out run2 --compare run1/results.json
+```
+
+Options: `--suite`, `--cases`, `--preset` or `--runtime`/`--model`/`--provider`, `--parallel` (default 1),
+`--budget-minutes`, `--timeout` (per case), `--approve` (default `safe`), `--autonomy` (default
+`autonomous`), `--max-agents`, `--token-budget`, `--agent-token-budget`, `--out`, `--dry-run` and
+`--compare`. [bench/README.md](bench/README.md) describes the manifest format.
+
+> `engage` and `bench` launch real agents, and you pay for the model usage. While you get started, use
+> `--dry-run`, a single case, and time or token budgets.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    UI["Web UI<br/><sub>React + Vite</sub>"] -- "REST + WebSocket" --> API
+    CLI["sonata engage / bench"] --> ORCH
+    subgraph backend ["FastAPI backend"]
+        API["Auth middleware<br/>REST API · event stream"] --> ORCH["Orchestration<br/><sub>roles · spawn rules · autonomy · orchestrator</sub>"]
+        ORCH --> RT["Runtime adapters<br/><sub>Claude · Copilot · Codex · Cursor · OpenAI-compatible loop</sub>"]
+        RT --> TOOLS["Agent tools<br/><sub>knowledge · http · browser · loot · board · helpers</sub>"]
+        RT --> GATE["Permission broker<br/><sub>command policy · scope · approvals</sub>"]
+        GATE --> EXEC["Execution<br/><sub>host shells or Docker sandbox</sub>"]
+        RT --> BUS["Event bus"]
+        BUS --> API
+    end
+    ORCH --> DB[("SQLite<br/>engagements · settings · queues")]
+    BUS --> TR[("Transcripts<br/>JSONL per engagement")]
+    TOOLS --> FS[("outputs/<br/>findings · evidence · report · loot")]
+```
+
+- Every runtime adapter emits the same event stream and calls the same tool implementations. As a
+  result, the pipeline, the approval gate and the provenance checks behave the same whichever model
+  vendor you use.
+- Structural state (engagements, rosters, presets, connections, settings and orchestrator queues) is kept
+  in SQLite. Engagement content is kept in files. Conversations are kept in per-engagement JSONL
+  transcripts.
+- The Claude, Copilot and built-in runtimes receive sonata's tools directly. The Codex and Cursor
+  runtimes call back into the backend over a local HTTP bridge with per-session tokens.
+
+---
+
+## Development
+
+```bash
+# backend (from backend/, with the dev extra installed)
+pytest                      # or: sonata test, sonata test -k scope -v
+
+# frontend (from frontend/)
+npm run typecheck
+npm test                    # vitest
+npm run build               # typecheck + production build into frontend/dist
+npm run test:e2e            # Playwright (run `npx playwright install` once first)
+```
+
+The backend tests are fast and deterministic, and they make no model calls because the runtimes are
+replaced by test doubles. CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) does the following:
+
+- runs the backend suite on Linux and Windows with Python 3.11 to 3.13
+- installs the built wheel outside the checkout
+- typechecks, tests and builds the frontend, and runs the Playwright end-to-end test
+- builds and smoke-tests the container image
+
+To regenerate the README screenshots after a UI change, run `python scripts/screenshots.py` with the backend's `browser` extra installed. It seeds a fictional engagement into a temporary data directory, starts the backend, captures every view in light and dark themes into `assets/screenshots/`, and cleans up. It never launches a real agent. Use `--only overview,loot` to refresh selected shots.
+
+For the UI with hot reload, run `./start.sh --dev` (or `sonata --frontend`) and open
+http://localhost:5173. The backend does not reload automatically, so restart it after you change backend
+code.
+
+---
+
+## Project layout
+
+```
+backend/            FastAPI backend and the `sonata` CLI (Python package `app`)
+  app/              orchestration, roles, runtime adapters, tools, policy, API
+  tests/            pytest suite (no model calls)
+  pyproject.toml    packaging, extras, pytest configuration
+frontend/           React + TypeScript web UI (Vite, vitest, Playwright e2e)
+bench/              benchmark suites and docs for `sonata bench`
+scripts/            screenshot generator and its demo data seed
+assets/screenshots/ README images (generated)
+sample-target/      deliberately vulnerable Flask app for demos and benchmarks (do not deploy)
+docker/sandbox/     images for the optional execution sandbox
+Dockerfile, docker-compose.yml   single-container deployment
+install.*, start.*, stop.*, Makefile   install and run helpers
+```
+
+---
+
+## Contributing
+
+Contributions are welcome.
+
+- Use GitHub issues for bugs and feature requests. Report security vulnerabilities privately, as
+  described in [SECURITY.md](SECURITY.md), and not in public issues.
+- For pull requests, keep each change focused and add or update tests. Make sure `pytest` (backend) and
+  `npm run typecheck && npm test && npm run build` (frontend) pass.
+- Do not commit engagement data, databases, transcripts, API keys, or anything under `data/`,
+  `.pentests/` or `outputs/`.
+- Contributions are accepted under the Apache License 2.0 (see section 5 of the license).
+
+---
+
+## License
+
+Copyright 2026 pegielm. Licensed under the [Apache License, Version 2.0](LICENSE); see also
+[NOTICE](NOTICE). Release notes are in [CHANGELOG.md](CHANGELOG.md).

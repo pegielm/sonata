@@ -1,0 +1,71 @@
+# ---- Python / backend ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.uv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+backend/dist_wheel/
+
+# ---- Node / frontend ----
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# ---- Data & runtime (never commit) ----
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+checkpoints.sqlite*
+app.sqlite*
+blobs/
+data/
+.pentests/
+sample-target/outputs/
+sonata-run-*/
+bench/out/
+sonata-bench-*/
+evidence/
+frontend/dist/
+backend/build/
+.sid
+.pentest_id
+outputs/
+*.log
+server.log
+*.pid
+# Windows reserved device name — agents sometimes redirect to it (`… > nul`), creating an unindexable file
+nul
+**/nul
+
+# ---- Secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# ---- Editor / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---- Local agent/tool config ----
+.claude/

@@ -1,0 +1,16 @@
+# Line-ending policy for portability across Windows/Linux/macOS, independent of a contributor's
+# core.autocrlf. Only the cases that actually matter are pinned (the repo is otherwise LF already):
+#   * shell scripts MUST be LF — a CRLF shebang (`#!/usr/bin/env bash\r`) fails on Linux/macOS.
+#   * Windows batch files MUST be CRLF.
+*.sh   text eol=lf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+#   * files that are read inside a Linux container / by POSIX tools MUST be LF (a CRLF line
+#     continuation breaks a Dockerfile RUN; make rejects CRLF recipes).
+Dockerfile          text eol=lf
+.dockerignore       text eol=lf
+docker-compose.yml  text eol=lf
+Makefile            text eol=lf
+
+# Binaries — never touch their bytes / EOLs.
+*.png  binary

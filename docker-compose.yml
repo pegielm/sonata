@@ -1,0 +1,35 @@
+# sonata — one service, one port, one data volume.
+#
+#   docker compose up -d --build      # build + start      -> http://127.0.0.1:8000
+#   docker compose logs sonata        # shows the one-time login URL when SONATA_TOKEN is not set
+#   docker compose down               # stop (the sonata-data volume is kept; add -v to delete it)
+#
+# Only the OpenAI-compatible own-loop runtime works out of the box in the container — the Claude / Copilot /
+# Codex / Cursor CLIs are not in the image. See the header of the Dockerfile for how to extend it.
+
+services:
+  sonata:
+    build: .
+    image: sonata:local
+    init: true                      # reap the shell children that agents spawn
+    restart: unless-stopped
+    ports:
+      # Bound to loopback on purpose: the API can run shell commands through agents. Before binding wider
+      # (e.g. "8000:8000"), set SONATA_TOKEN (below) to a strong secret of your own and put TLS in front.
+      - "127.0.0.1:${SONATA_PORT:-8000}:8000"
+    environment:
+      # API token, passed through from your shell / .env only when set there. The container binds 0.0.0.0
+      # internally, so token auth is always ON: without SONATA_TOKEN a random token is generated at each
+      # start and its login URL is printed in the log (see above).
+      - SONATA_TOKEN
+    volumes:
+      # SQLite store (/data/app.db) + app-owned workspaces (/data/pentests/<id>/outputs/...).
+      - sonata-data:/data
+      # Optional: mount a target's source so a pentest can use it as its working directory
+      # (enter /workspace/target in the UI). Agents write their outputs/ next to the source, so the mount
+      # must be writable by uid 10001 — or mount it read-only and leave the working dir empty to keep
+      # outputs in the data volume.
+      # - ./path/to/target-source:/workspace/target
+
+volumes:
+  sonata-data:

@@ -1,0 +1,65 @@
+# Keep the build context to what the Dockerfile actually copies: backend/{app,pyproject.toml,requirements.txt},
+# frontend/ sources, LICENSE and NOTICE. Everything else is noise, bulk, or must never enter an image layer.
+
+# VCS / tooling
+.git
+.github
+.claude
+.vscode
+.idea
+
+# Python
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+**/.venv
+**/venv
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+backend/build
+backend/dist_wheel
+backend/tests
+
+# Node
+**/node_modules
+frontend/dist
+frontend/e2e
+frontend/test-results
+frontend/playwright-report
+frontend/coverage
+**/.vite
+**/*.tsbuildinfo
+
+# Runtime data & secrets — never bake these in
+data
+.pentests
+**/outputs
+**/evidence
+sonata-run-*
+sonata-bench-*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.log
+*.pid
+.env
+.env.*
+*.pem
+*.key
+secrets
+
+# Not part of the image (LICENSE and NOTICE are copied in, so they are NOT listed here)
+sample-target
+assets
+scripts
+bench
+*.md
+Makefile
+Dockerfile
+docker-compose*.yml
+.dockerignore
+install.*
+start.*
+stop.*

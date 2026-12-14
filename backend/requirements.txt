@@ -1,0 +1,11 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+claude-agent-sdk>=0.2.87  # Claude runtime; also requires the `claude` CLI on PATH
+github-copilot-sdk>=1.0.0  # Copilot runtime (ADR-038); also requires the `copilot` CLI installed + logged in
+openai>=1.40,<3  # v3 pulls httpx2, whose h11 requirement conflicts with MCP 1.x/httpx on Windows
+openai-codex==0.1.0b3  # Codex runtime (ADR-045): in-process Python SDK; bundles its own codex binary; ambient `codex login` auth
+mcp>=1.0  # MCP client (ADR-046): connect + list_tools for external MCP servers (IDA Pro / Burp)
+httpx>=0.27  # imported directly at runtime: http_tool.py (agent http_request tool), openai_adapter.py, main.py
+PyYAML>=6.0  # imported directly at runtime: knowledge.py (frontmatter); was only present transitively via uvicorn[standard]
+cryptography>=42  # secret_store.py (Fernet): without it, API keys at rest silently fall back to plaintext off Windows

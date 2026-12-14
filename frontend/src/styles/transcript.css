@@ -1,0 +1,289 @@
+/* Transcript styles — the agent conversation (TerminalBody) and the per-agent shell feed (TerminalFeed).
+   Loaded last, so these override index.css / patterns.css. Tokens only (see beautiful.css): every colour
+   here adapts to [data-theme="light"] and [data-theme="dark"] without per-theme rules.
+   Type scale: 13px body, 12px mono for commands/output, 11.5px minimum for labels. */
+
+/* ---------- transcript surface ---------- */
+/* `:root` lifts this over index.css's `[data-theme="light"] .term-body` hard-coded surface. */
+:root .term-body {
+  padding: 12px 14px;
+  background: var(--screen);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+  scrollbar-color: var(--border-2) transparent;
+}
+.term-body::-webkit-scrollbar-thumb { background: var(--border-2); }
+
+.term-body .ln-trimmed {
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  opacity: 1;
+}
+
+/* ---------- messages ---------- */
+/* Assistant text: UI font, full width of the readable column, markdown blocks spaced by their own margins
+   (the container must not preserve the whitespace between blocks, only the line breaks inside a paragraph). */
+.term-body .ln.bui-message.out {
+  width: auto;
+  max-width: min(100%, 760px);
+  margin: 6px 0;
+  padding: 0;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: normal;
+}
+.term-body .ln.out .md { font-family: var(--font-ui); font-size: 13px; line-height: 1.6; white-space: normal; }
+.term-body .ln.out .md p { white-space: pre-wrap; }
+.term-body .ln.out .md :not(pre) > code {
+  border-radius: var(--r-sm);
+  padding: 1px 4px;
+  background: var(--surface-3);
+  color: var(--text-bright);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.term-body .ln.out .md th,
+.term-body .ln.out .md td { font-size: 12px; }
+
+/* Operator messages: distinct, but quiet — a soft filled block on the right, no avatar, no accent colour. */
+.term-body .ln.bui-message.user {
+  margin: 12px 0 12px auto;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+  color: var(--text-bright);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* System / notice lines: small, dim, left-aligned with the rest of the column. */
+.term-body .ln.bui-message.system {
+  margin: 4px 0;
+  padding: 0;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+.term-body .ln.bui-message.attention {
+  width: auto;
+  max-width: min(100%, 760px);
+  margin: 6px 0;
+  padding: 5px 9px;
+  border-left: 2px solid var(--amber);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--amber-fill);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.term-body .ln.bui-message.error {
+  max-width: 100%;
+  color: var(--red);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* A result with no call row in view (its header scrolled out of the rendered tail). */
+.term-body .ln.bui-message.result {
+  max-width: 100%;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.term-body .bui-message time { font-size: 11.5px; }
+
+/* ---------- thinking ---------- */
+.term-body .ln-grp.think {
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: transparent;
+}
+.term-body .ln-grp.think > summary {
+  min-height: 30px;
+  padding: 0 9px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
+  opacity: 1;
+}
+.term-body .ln-grp.think > summary::before { content: none; }
+.term-body .ln-grp.think > summary:hover { color: var(--text); }
+.term-body .ln-grp.think .bui-thinking-icon { width: 18px; height: 18px; border-radius: var(--r-sm); }
+.term-body .ln-grp.think .bui-thinking-meta { font-size: 11.5px; }
+.term-body .ln-grp.think .ln.bui-message {
+  padding: 3px 11px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.55;
+}
+.term-body .ln-grp.think .ln.bui-message:last-child { padding-bottom: 9px; }
+
+/* ---------- tool call: one compact row, detail on expand ---------- */
+.tool-row {
+  margin: 3px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-family: var(--font-ui);
+}
+.tool-row + .tool-row { margin-top: -1px; }
+.tool-row[open] { margin: 6px 0; border-color: var(--border-2); }
+
+.tool-row > summary {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.tool-row > summary::-webkit-details-marker { display: none; }
+.tool-row > summary::marker { content: ""; }
+.tool-row > summary:hover { background: var(--surface-hover); }
+.tool-row > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tool-row[open] > summary { border-bottom: 1px solid var(--border); border-radius: var(--r-sm) var(--r-sm) 0 0; }
+
+.tool-status {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--text-dim);
+}
+.tool-row.complete .tool-status { background: var(--green-fill); color: var(--green); }
+.tool-row.failed .tool-status { background: var(--red-fill); color: var(--red); }
+.tool-row.running .tool-status { background: var(--accent-fill); color: var(--accent); animation: tool-pulse 1.4s ease-in-out infinite; }
+@keyframes tool-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) {
+  .tool-row.running .tool-status { animation: none; }
+  .tool-chevron { transition: none; }
+}
+
+.tool-name { flex: 0 0 auto; color: var(--text-bright); font-size: 12.5px; font-weight: 600; }
+.tool-server {
+  flex: 0 0 auto;
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  background: var(--accent-fill);
+  color: var(--accent);
+  font-size: 11.5px;
+}
+.tool-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-state { flex: 0 0 auto; color: var(--text-dim); font-size: 11.5px; }
+.tool-row.failed .tool-state { color: var(--red); }
+.tool-row.running .tool-state { color: var(--accent); }
+.tool-duration { flex: 0 0 auto; min-width: 34px; color: var(--text-dim); font-size: 11.5px; font-variant-numeric: tabular-nums; text-align: right; }
+.tool-chevron { flex: 0 0 auto; display: grid; place-items: center; color: var(--text-dim); transition: transform 120ms ease; }
+.tool-row[open] > summary .tool-chevron { transform: rotate(90deg); }
+
+.tool-detail { display: grid; gap: 8px; min-width: 0; padding: 8px; }
+.tool-detail > * { min-width: 0; margin: 0; }
+.tool-empty { color: var(--text-dim); font-size: 11.5px; }
+
+.tool-in,
+.tool-out {
+  max-height: 420px;
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  background: var(--screen);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-2) transparent;
+}
+.tool-in { max-height: 200px; color: var(--text-dim); }
+.tool-out.error { border-color: var(--red); color: var(--red); }
+.tool-out-wrap { display: grid; gap: 4px; justify-items: start; }
+.tool-out-wrap > .tool-out { width: 100%; box-sizing: border-box; }
+.tool-out-more {
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 3px 6px;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.tool-out-more:hover { background: var(--accent-fill); }
+
+/* Input code + structured output inside a row: same calm surface as the output, in both themes. */
+.tool-detail .bui-code,
+.tool-detail .structured-tool-output {
+  margin: 0;
+  border-color: var(--border);
+  border-radius: var(--r-sm);
+  background: var(--screen);
+  color: var(--text);
+  box-shadow: none;
+}
+.tool-detail .bui-code-head {
+  min-height: 28px;
+  border-bottom-color: var(--border);
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 11.5px;
+}
+.tool-detail .bui-code-language,
+.tool-detail .bui-code-number { color: var(--text-dim); }
+.tool-detail .bui-code-head button { color: var(--text-dim); font-size: 11.5px; }
+.tool-detail .bui-code-head button:hover { color: var(--text-bright); }
+.tool-detail .bui-code pre { max-height: 320px; padding: 8px 0; font: 12px/1.5 var(--mono); }
+.tool-detail .structured-tool-head,
+.tool-detail .structured-tool-head code,
+.tool-detail .structured-tool-head button,
+.tool-detail .structured-tool-row > span,
+.tool-detail .structured-tool-output > details summary { font-size: 11.5px; }
+.tool-detail .structured-tool-row > pre,
+.tool-detail .structured-tool-output > details pre { font-size: 12px; }
+
+/* ---------- per-agent shell feed (TerminalFeed) ---------- */
+.lt-body { font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.lt-cmd { color: var(--text-bright); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lt-out { border-left: 1px solid var(--border-2); }
+.lt-ln { color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lt-ln.error { color: var(--red); }
+.lt-empty { font-family: var(--font-ui); font-size: 12px; font-style: normal; }
+
+@media (max-width: 720px) {
+  .tool-state { display: none; }
+  .term-body .ln.bui-message.out { max-width: 100%; }
+}

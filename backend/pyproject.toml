@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sonata"
+version = "0.1.0"
+description = "Local orchestrator for teams of AI penetration-testing agents (backend, API and CLI)"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "pegielm" }]
+keywords = ["security", "penetration-testing", "pentest", "ai-agents", "llm", "orchestration"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Web Environment",
+  "Framework :: FastAPI",
+  "Intended Audience :: Information Technology",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+]
+dynamic = ["dependencies"]
+
+[project.urls]
+Homepage = "https://github.com/pegielm/sonata"
+Repository = "https://github.com/pegielm/sonata"
+Issues = "https://github.com/pegielm/sonata/issues"
+Changelog = "https://github.com/pegielm/sonata/blob/main/CHANGELOG.md"
+
+# `pip install -e .` registers this console command → run the backend with `sonata`
+# (or `sonata --frontend` to also start the Vite dev server). See app/cli.py.
+[project.scripts]
+sonata = "app.cli:main"
+
+# Dev/test extras — install with:  pip install -e ".[dev]"   (then run `pytest` or `sonata test`).
+# Kept OUT of requirements.txt so a normal install stays lean; CI / contributors opt in.
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",        # httpx (FastAPI TestClient's transport) is a runtime dependency — see requirements.txt
+]
+# Optional features — none are required and none are in requirements.txt, so the base install
+# never needs them. Install only what you turn on:  pip install -e ".[browser,otel]"
+sandbox = []            # the shell sandbox drives the `docker` CLI (see SONATA_SANDBOX_IMAGE) — no Python deps
+browser = [
+  "playwright>=1.45",   # then once:  python -m playwright install chromium
+]
+otel = [
+  "opentelemetry-api>=1.25",
+  "opentelemetry-sdk>=1.25",
+  "opentelemetry-exporter-otlp>=1.25",
+]
+keyring = [
+  "keyring>=24",        # store provider API keys in the OS credential vault
+]
+
+[tool.setuptools]
+packages = ["app"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+# --- pytest ---------------------------------------------------------------------------------------
+# `pythonpath = ["."]` makes the `app` package importable when pytest runs from backend/ (no install
+# needed). Fast, deterministic tests live under tests/ and make no model calls.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+markers = [
+  "live: exercises real agent runtimes / external services (costs money; run explicitly, not in CI)",
+]
