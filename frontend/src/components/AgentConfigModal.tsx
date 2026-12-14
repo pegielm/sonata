@@ -201,6 +201,16 @@ export function AgentConfigModal({
               <span>Reasoning effort isn't wired on the {selRuntime} runtime. This seat will run at its default.</span>
             </div>
           )}
+          {(selRuntime === "cursor" || selRuntime === "codex") && (
+            <div className="modal-warn" role="note" data-testid="ungated-runtime-warning">
+              <Icon name="warning" size={13} />
+              <span>
+                The {selRuntime} runtime has no per-command approval gate: its own shell and file tools run without
+                asking, even in a supervised or assisted pentest. Use the Docker sandbox, or Claude / Copilot /
+                an OpenAI-compatible seat where you need approvals.
+              </span>
+            </div>
+          )}
 
           {enabledMcp.length > 0 && (
             <div className="field">

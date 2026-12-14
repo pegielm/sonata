@@ -93,3 +93,17 @@ def test_databody_kind_is_constrained():
     assert DataBody(kind="Endpoint").kind == "endpoint"
     with pytest.raises(ValidationError):
         DataBody(kind="../../x")
+
+
+def test_poc_links_stay_inside_the_workspace(tmp_path):
+    """P4: the UI's vscode:// link target is never an agent-chosen path outside the workspace."""
+    from app.knowledge import FileStore
+
+    base = tmp_path / "ws" / "outputs"
+    base.mkdir(parents=True)
+    ks = FileStore()
+    inside = ks._poc_abs(str(base), "outputs/validation/poc.py")
+    assert inside and inside.endswith("poc.py")
+    assert ks._poc_abs(str(base), str(tmp_path / "elsewhere" / "x.sh")) is None
+    assert ks._poc_abs(str(base), "../../etc/passwd") is None
+    assert ks._poc_abs(str(base), "") is None

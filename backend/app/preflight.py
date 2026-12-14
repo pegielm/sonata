@@ -779,6 +779,17 @@ def check_autonomy(pentest: dict) -> list[dict]:
                           "auto_approve_out_of_scope is ON: traffic to out-of-scope (third-party) destinations is "
                           "auto-approved. Confirm this is authorised.", field="auto_approve_out_of_scope"))
 
+    ungated = sorted({_seat_runtime(a) for a in (pentest.get("agents") or []) if isinstance(a, dict)}
+                     & {"cursor", "codex"})
+    if ungated and level in ("supervised", "assisted"):
+        out.append(_check("autonomy.ungated_runtime", "warn", "autonomy",
+                          f"{' / '.join(r.capitalize() for r in ungated)} seats run without per-command approval",
+                          f"The {', '.join(ungated)} runtime{'s' if len(ungated) > 1 else ''} cannot pause for the "
+                          f"operator: their own shell and file tools run without sonata's per-command gate "
+                          f"(only sonata's pipeline / HTTP tools are checked), so this {level} engagement's "
+                          "approvals do not cover them. Use Claude, Copilot or an OpenAI-compatible seat where "
+                          "you need approvals, and enable the Docker sandbox.", field="agents"))
+
     if level == "autonomous" and not _au.watchdog_on(pentest):
         out.append(_check("autonomy.watchdog_off", "info", "autonomy", "Watchdog off (autonomous)",
                           "The watchdog is off for an autonomous run — a stalled or idle stage will not be "

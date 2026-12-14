@@ -671,12 +671,14 @@ class FileStore:
         `path` (workspace-relative, e.g. outputs/overview/components/x.md) and `abs_path`."""
         if path is None:
             return {"path": None, "abs_path": None}
+        workspace = Path(base).parent  # base is <workspace>/outputs
         try:
-            workspace = Path(base).parent  # base is <workspace>/outputs
             rel = str(Path(path).resolve().relative_to(workspace.resolve())).replace("\\", "/")
         except Exception:
             rel = str(path)
-        return {"path": rel, "abs_path": str(Path(path).resolve())}
+        abs_p = Path(path).resolve()
+        # a store file that resolves outside the workspace (a planted symlink) is never linked for opening
+        return {"path": rel, "abs_path": str(abs_p) if _inside(abs_p, workspace) else None}
 
     def _shape_data(self, meta: dict, body: str, section: str, base: str = "", path: Path | None = None) -> dict:
         return {
@@ -698,14 +700,18 @@ class FileStore:
 
     def _poc_abs(self, base: str, poc: str) -> str | None:
         """Resolve a finding's PoC path (workspace-relative, e.g. outputs/validation/x.py) to an absolute
-        path the UI can open. None if no PoC."""
+        path the UI can open (a vscode:// link). None if no PoC — or if the agent-supplied path resolves
+        OUTSIDE the workspace: the UI never links to arbitrary host files."""
         poc = (poc or "").strip()
         if not poc:
             return None
+        workspace = Path(base).parent  # base is <workspace>/outputs
         p = Path(poc)
-        if p.is_absolute():
-            return str(p)
-        return str((Path(base).parent / poc).resolve())  # base is <workspace>/outputs
+        try:
+            rp = (p if p.is_absolute() else workspace / p).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return str(rp) if _inside(rp, workspace) else None
 
     def _shape_finding(self, meta: dict, body: str, base: str = "", path: Path | None = None) -> dict:
         return {
