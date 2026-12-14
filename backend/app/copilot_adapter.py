@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from copilot import CopilotClient, ToolResult, define_tool
 from copilot.session import PermissionDecisionApproveOnce
 
+from . import envguard as _envguard
 from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note, hard_deny_reason
 from . import board as _board
 from . import loot as _loot
@@ -90,7 +91,7 @@ async def list_copilot_models(force: bool = False) -> list[str]:
     if _models_cache is not None and not force:
         return _models_cache
     try:
-        client = CopilotClient(log_level="error")
+        client = CopilotClient(log_level="error", env=_envguard.runtime_env("copilot"))
         await client.start()
         try:
             models = await client.list_models()
@@ -116,7 +117,7 @@ async def probe_copilot() -> list[str]:
     not installed / not logged in) instead of silently falling back — so the caller can report a real
     ok/bad verdict. Refreshes the cache on success."""
     global _models_cache
-    client = CopilotClient(log_level="error")
+    client = CopilotClient(log_level="error", env=_envguard.runtime_env("copilot"))
     await client.start()  # raises if the `copilot` CLI is missing or the user isn't logged in
     try:
         models = await client.list_models()
@@ -443,15 +444,16 @@ class CopilotAgent:
             # the SDK spawns [path, *args, --headless, …, --stdio]). SandboxError (strict refusal / Docker
             # missing) is reported below and nothing runs on the host (fail closed).
             self._sbx = _sandbox.cli_plan_for(self.pentest_id, "copilot", self.cwd)
+            _cp_env = _envguard.runtime_env("copilot")  # scrubbed env + only Copilot's own GitHub token
             if self._sbx is not None:
                 from copilot import RuntimeConnection
 
                 await asyncio.to_thread(self._sbx.ensure)
                 argv, _ = self._sbx.argv([_sandbox.CLI_SPECS["copilot"].cmd])
-                self._client = CopilotClient(working_directory=self.cwd, log_level="error",
+                self._client = CopilotClient(working_directory=self.cwd, log_level="error", env=_cp_env,
                                              connection=RuntimeConnection.for_stdio(path=argv[0], args=argv[1:]))
             else:
-                self._client = CopilotClient(working_directory=self.cwd, log_level="error")
+                self._client = CopilotClient(working_directory=self.cwd, log_level="error", env=_cp_env)
             await self._client.start()
             if self._sbx is None:
                 from . import proc_tracker

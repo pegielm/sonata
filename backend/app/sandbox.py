@@ -559,7 +559,11 @@ class DockerExecutor(Executor):
         workspace paths in the CLI's arguments are rewritten to /workspace. Does NOT ensure the container."""
         exec_id = exec_id or uuid.uuid4().hex[:12]
         argv = [self._bin(), "exec", "-i", "-w", self.container_cwd(cwd), "-e", f"HOME={SANDBOX_HOME}"]
-        for k in cli_env_names(runtime, env if env is not None else os.environ):
+        if env is None:  # the docker client gets os.environ (quarantined) + this runtime's own key(s)
+            from . import envguard
+
+            env = {**os.environ, **envguard.runtime_auth(runtime)}
+        for k in cli_env_names(runtime, env):
             argv += ["-e", k]
         wrapper = ('mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec "$@"')
         argv += [self.name, "setsid", "-w", "sh", "-c", wrapper, "sonata-cli",

@@ -313,7 +313,9 @@ def resolve(stored: str) -> str:
     """The value to USE: ``env:NAME`` → os.environ[NAME] ('' if unset), else `reveal(stored)`."""
     name = env_ref_name(stored)
     if name is not None:
-        val = os.environ.get(name)
+        from . import envguard  # lazy: quarantined credentials live in its stash, not os.environ
+
+        val = envguard.getenv(name)
         if val is None:
             log.warning("secret reference env:%s is not set in the environment", name)
             return ""

@@ -132,8 +132,9 @@ def _run_server(rest: list[str]) -> None:
 
     # API auth (app.auth): decide this process's token BEFORE anything else is spawned — configure() also
     # removes SONATA_TOKEN from os.environ, so neither the Vite child nor any agent ever inherits it.
-    from . import auth
+    from . import auth, envguard
 
+    envguard.quarantine()  # move every credential-looking variable out of os.environ (agents inherit it)
     auth.configure(args.host, args.port)  # port: so the printed sign-in URL is the real one
 
     frontend_proc: subprocess.Popen | None = None

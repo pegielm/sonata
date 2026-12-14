@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
-import fnmatch
 import json
 import logging
 import os
@@ -94,19 +93,16 @@ _REPEAT_NUDGE = ("\n\n[orchestrator] You have made this identical call 3 times w
 
 # Environment variables NEVER handed to an agent's shell: provider/API credentials the backend itself holds.
 # A model that runs `env` (or a malicious target that tricks it into exfiltrating it) must not see them.
-# Matched case-insensitively with fnmatch; everything else (PATH, HOME, TEMP, proxies, locale, …) is kept.
-SCRUB_ENV_PATTERNS: tuple[str, ...] = (
-    "*_KEY", "*_TOKEN", "*_SECRET", "*PASSWORD*",
-    "ANTHROPIC_*", "OPENAI_*", "DEEPSEEK_*", "GEMINI_*",
-    "GITHUB_TOKEN", "GH_TOKEN", "AWS_*",
-)
+# The patterns and the scrubbing live in envguard.py (which also quarantines them out of os.environ).
+from .envguard import SCRUB_ENV_PATTERNS  # noqa: E402,F401 — re-exported (tests, sandbox)
 
 
 def scrub_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """A COPY of `env` (default: os.environ) minus every variable matching SCRUB_ENV_PATTERNS."""
-    src = dict(os.environ if env is None else env)
-    return {k: v for k, v in src.items()
-            if not any(fnmatch.fnmatchcase(k.upper(), p) for p in SCRUB_ENV_PATTERNS)}
+    """A COPY of `env` (default: os.environ) minus every variable matching SCRUB_ENV_PATTERNS (and
+    SONATA_TOKEN)."""
+    from . import envguard
+
+    return envguard.scrub(env)
 
 
 _WEB_FETCH_MAX_HOPS = 5

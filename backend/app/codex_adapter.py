@@ -44,6 +44,7 @@ def _subagent_bridge_example(role_def) -> str:
     from . import agent_subagent as _asub
     return _asub.BRIDGE_EXAMPLE if _asub.granted(role_def) else ""
 from . import confinement as _conf
+from . import envguard as _envguard
 from . import sandbox as _dsandbox  # the Docker execution sandbox (not Codex's own `Sandbox` presets)
 from .claude_adapter import _SEVERITIES
 from .cursor_adapter import _bridge_note, _helper_source  # reuse the proven bridge helper + preamble
@@ -90,7 +91,7 @@ async def list_codex_models(force: bool = False) -> list[str]:
     if AsyncCodex is None:
         return list(CODEX_MODELS)
     try:
-        async with AsyncCodex() as codex:
+        async with AsyncCodex(config=_host_codex_config()) as codex:
             resp = await asyncio.wait_for(codex.models(), timeout=30)
         ids = [getattr(m, "id", None) for m in (getattr(resp, "data", None) or [])]
         ids = [i for i in ids if i]
@@ -108,7 +109,7 @@ async def probe_codex() -> list[str]:
     caller reports a real verdict."""
     if AsyncCodex is None:
         raise RuntimeError(f"openai-codex SDK not installed — `pip install openai-codex` ({_CODEX_IMPORT_ERR})")
-    async with AsyncCodex() as codex:
+    async with AsyncCodex(config=_host_codex_config()) as codex:
         thread = await codex.thread_start(sandbox=Sandbox.read_only, approval_mode=ApprovalMode.deny_all)
         res = await asyncio.wait_for(thread.run("Reply with exactly: OK"), timeout=90)
     txt = (getattr(res, "final_response", "") or "").strip()
@@ -206,6 +207,13 @@ def _mcp_result_data(result: Any) -> tuple[str, Any]:
             parts.append(str(t) if t is not None else str(item))
     payload = structured if structured is not None else content
     return "\n".join(p for p in parts if p and str(p).strip()).strip(), _jsonable(payload)
+
+
+def _host_codex_config() -> Any:
+    """CodexConfig for a host (non-sandboxed) Codex: the default launch + only Codex's own credential."""
+    from openai_codex import CodexConfig
+
+    return CodexConfig(env=_envguard.runtime_auth("codex"))
 
 
 class CodexAgent:
@@ -309,7 +317,7 @@ class CodexAgent:
         assert self._sbx is not None
         await asyncio.to_thread(self._sbx.ensure)
         argv, _ = self._sbx.argv([_dsandbox.CLI_SPECS["codex"].cmd, "app-server", "--listen", "stdio://"])
-        return CodexConfig(launch_args_override=tuple(argv), cwd=self.cwd)
+        return CodexConfig(launch_args_override=tuple(argv), cwd=self.cwd, env=_envguard.runtime_auth("codex"))
 
     # ---------- lifecycle (mirrors LiveAgent / CursorAgent) ----------
     async def start(self, initial: str | None = None) -> None:
@@ -391,7 +399,11 @@ class CodexAgent:
             if self._sbx_err:  # sandbox_strict and not containerizable: never fall back to the host
                 await self.publish({"kind": "error", "session_id": self.session_id, "message": self._sbx_err})
                 return
-            self._codex = AsyncCodex(config=await self._codex_config()) if self._sbx else AsyncCodex()
+            # The SDK starts the CLI from os.environ.copy() (already quarantined by envguard) + config.env: add
+            # back only Codex's own credential. Codex's default shell_environment_policy keeps *KEY*/*TOKEN*
+            # variables out of the shells it runs.
+            self._codex = (AsyncCodex(config=await self._codex_config()) if self._sbx
+                           else AsyncCodex(config=_host_codex_config()))
             await self._codex.__aenter__()
             if not self._sbx:
                 from . import proc_tracker

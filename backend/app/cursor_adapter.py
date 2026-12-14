@@ -524,7 +524,9 @@ class CursorAgent:
         if self._chat_id:
             args += ["--resume", self._chat_id]
         args.append(text)  # prompt is the trailing positional arg (no `--` separator)
-        env = dict(os.environ)
+        from . import envguard  # lazy
+
+        env = envguard.runtime_env("cursor")  # scrubbed: no backend secrets, only Cursor's own key
         if self.api_key:
             env["CURSOR_API_KEY"] = self.api_key
         argv = [*self._prefix, *args]

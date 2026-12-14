@@ -17,8 +17,14 @@ def test_pipeline_tools_are_not_deferred_behind_tool_search(tmp_path):
         assert (opts.env or {}).get("ENABLE_TOOL_SEARCH") == "false", key
 
 
-def test_no_anthropic_gateway_env_by_default(tmp_path):
-    # Default (CLI login): the SDK must NOT get a gateway base URL / key.
+def test_no_anthropic_gateway_env_by_default(tmp_path, monkeypatch):
+    # Default (CLI login): the SDK must NOT get a gateway base URL / key. (Ambient ANTHROPIC_* variables of the
+    # machine running the tests would be passed through on purpose — clear them for this check.)
+    from app import envguard
+
+    monkeypatch.setattr(envguard, "_STASH", {})
+    for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
     opts = build_options("s", _pub, system_prompt="", model=None, cwd=str(tmp_path), pentest_id=None,
                          role=ROLES["validator"])
     assert "ANTHROPIC_BASE_URL" not in (opts.env or {})

@@ -37,6 +37,7 @@ from claude_agent_sdk import (
 
 from .finding_gate import gate_message as _gate_msg
 from . import command_policy as _cp
+from . import envguard as _envguard
 from . import confinement as _conf
 from . import operator_shell as _operator_shell
 from . import scope as _scope
@@ -310,7 +311,9 @@ async def list_claude_models(api_key: str | None = None, force: bool = False) ->
     global _claude_models_cache
     if _claude_models_cache is not None and not force:
         return _claude_models_cache
-    key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+    from . import envguard
+
+    key = api_key or envguard.getenv("ANTHROPIC_API_KEY")
     if not key:
         _claude_models_cache = list(CLAUDE_MODELS_FALLBACK)  # login-only: no key to query the API with
         return _claude_models_cache
@@ -1126,7 +1129,12 @@ def build_options(
         # Load the pipeline tools (mcp__hitl__*) up front. With the CLI's deferred tool search on, every agent
         # first spends turns on `ToolSearch select:mcp__hitl__record_data` before it can record or spawn
         # anything.
+        # The SDK overlays os.environ (already quarantined by envguard) with this: add back ONLY the Claude
+        # CLI's own credential (if the operator authenticates with one), and have the CLI scrub Anthropic /
+        # cloud credentials from the environment of every shell / hook it spawns.
         env={
+            **_envguard.runtime_auth("claude"),
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
             "ENABLE_TOOL_SEARCH": "false",
             # Point the SDK's Bash tool at the SAME Git Bash the shared resolver picked, so the Claude runtime
             # and the own-loop agree on the shell. Only when the resolved kind is git-bash — the SDK

@@ -103,8 +103,10 @@ async def _lifespan(_app: FastAPI):
     """App lifespan (replaces the deprecated `@app.on_event` startup/shutdown pair). Order matters:
     startup restores state then starts the transcript writer; shutdown drains it. The two steps are
     plain module-level coroutines defined further down (resolved at call time, not import time)."""
-    from . import auth as _auth
+    from . import auth as _auth, envguard as _envguard
 
+    if not _auth.testing():  # (the unit tests monkeypatch env vars per test; they test envguard directly)
+        _envguard.quarantine()  # credentials leave os.environ before any agent / shell can be spawned
     _auth.startup()  # decide the API token now (prints the sign-in URL) — a no-op after cli's configure()
     await _restore_state()
     # Autonomy: the opt-in `auto_resume_on_restart` pass (a no-op by default; the watchdog itself starts
