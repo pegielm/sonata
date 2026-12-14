@@ -334,11 +334,14 @@ def _secret_paths(collection: str, doc: dict) -> list[tuple[str, ...]]:
             if isinstance(d, dict):
                 out.extend((field, k) for k, v in d.items() if isinstance(v, str))
         return out
+    if collection == "settings":  # the notification webhook URL (notify.py) carries its token in the path
+        n = doc.get("notify")
+        return [("notify", "url")] if isinstance(n, dict) and isinstance(n.get("url"), str) and n["url"] else []
     return []
 
 
 def is_secret_collection(collection: str) -> bool:
-    return collection in ("providers", "mcp_servers")
+    return collection in ("providers", "mcp_servers", "settings")
 
 
 # (collection, doc_id, path) -> (in-memory value, stored value). Lets a re-save of an unchanged field write

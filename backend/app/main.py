@@ -112,6 +112,9 @@ async def _lifespan(_app: FastAPI):
         await _autonomy.startup()
     except Exception:
         log.exception("autonomy startup failed")
+    from . import notify as _notify
+
+    _notify.start()  # operator webhook tap on the event bus (a no-op per event while notifications are off)
     try:
         yield
     finally:
@@ -125,7 +128,7 @@ async def _lifespan(_app: FastAPI):
         from . import browser_tool, budget  # headless Chromium contexts; persist usage totals
 
         for _cleanup in (_autonomy.shutdown, target_manager.shutdown, sandbox.shutdown, browser_tool.shutdown,
-                         budget.shutdown):
+                         budget.shutdown, _notify.shutdown):
             try:
                 await _cleanup()
             except Exception:
@@ -919,7 +922,10 @@ def _settings_with_shells() -> dict:
     # workspace_path_example}, so the UI only offers installed ones, plus the default + enabled list.
     from . import operator_shell as _opsh
     rep = _opsh.shells_report()
-    return {**SETTINGS, "shells": rep["available"], "shell_default": rep["default"],
+    from . import notify as _notify
+    # The notification webhook URL is a secret: the API returns only whether it is set and its host.
+    return {**SETTINGS, "notify": _notify.public_view(SETTINGS), "shells": rep["available"],
+            "shell_default": rep["default"],
             "enabled_shells": [s["kind"] for s in rep["shells"]]}
 
 
@@ -962,8 +968,25 @@ async def update_settings(body: SettingsBody) -> dict:
             raise HTTPException(status_code=422, detail=f"unknown shell(s): {', '.join(bad)} "
                                 f"(allowed: {', '.join(sorted(valid))})")
         SETTINGS["agent_shells"] = cleaned or ["auto"]
+    notify_patch = getattr(body, "notify", None)
+    if notify_patch is not None:
+        from . import notify as _notify
+        try:
+            SETTINGS["notify"] = _notify.merge_update(SETTINGS.get("notify"), notify_patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.put("settings", "singleton", SETTINGS)
     return _settings_with_shells()
+
+
+@app.post("/api/settings/notify/test")
+async def test_notification() -> dict:
+    """Send one test message to the configured webhook (even while notifications are switched off)."""
+    from . import notify as _notify
+
+    msg = _notify.build_message("test", "", title="Test notification from sonata",
+                                detail="If you can read this, notifications reach you.")
+    return await _notify.send(msg, force=True)
 
 
 async def _restore_state() -> None:  # startup — called by `_lifespan` (defined above `app`)

@@ -429,6 +429,19 @@ export interface AppSettings {
   }> | null;
   shell_default?: string | null; // the shell in effect as the default (resolved by the backend)
   enabled_shells?: string[] | null; // the shells in effect (resolved: what "auto" expands to)
+  notify?: NotifySettings | null; // operator webhook (backend/app/notify.py); the URL itself is never returned
+}
+
+export type NotifyEvent = "finding" | "validated" | "approval" | "question";
+export type NotifyFormat = "json" | "slack" | "discord";
+export interface NotifySettings {
+  enabled: boolean;
+  format: NotifyFormat;
+  min_severity: "info" | "low" | "medium" | "high" | "critical";
+  events: NotifyEvent[];
+  delay_s: number; // an approval / question notifies only if still waiting after this many seconds
+  url_set: boolean;
+  url_hint: string; // scheme://host/… of the stored URL ("" when none)
 }
 
 // An agent runtime (the "provider": Claude Code | Copilot CLI | …) with its live-fetched model list.

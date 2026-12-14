@@ -34,11 +34,16 @@ import {
   testMcpServer,
   updatePreset,
   deletePreset,
+  testNotification,
 } from "../ws";
 import { Icon } from "./icons";
 import { Badge, Button, EmptyState, IconButton, ModalHeader } from "./ui/Primitives";
 import { LessonsPanel } from "./LessonsPanel";
 import { parsePriceRows, priceRows, type PriceRow } from "./pipeline";
+import {
+  NOTIFY_EVENTS, NOTIFY_FORMATS, NOTIFY_SEVERITIES, delayError, missingUrl, notifyFormFrom, notifyPatch,
+  webhookUrlError, type NotifyForm,
+} from "../notifySettings";
 
 // ---- provider add-form metadata (moved verbatim from the old SettingsPanel) ----
 type KindMeta = {
@@ -86,6 +91,7 @@ const TABS = [
   { id: "display", label: "Display", icon: "eye" },
   { id: "context", label: "Context", icon: "sliders" },
   { id: "lessons", label: "Lessons", icon: "document" },
+  { id: "notifications", label: "Notifications", icon: "send" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -123,6 +129,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             {tab === "display" && <DisplayTab />}
             {tab === "context" && <ContextTab />}
             {tab === "lessons" && <LessonsPanel />}
+            {tab === "notifications" && <NotificationsTab />}
           </div>
         </div>
       </div>
@@ -1245,6 +1252,129 @@ function PriceTable({ prices }: { prices?: Record<string, { in: number; out: num
           <Button variant="primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save prices"}</Button>
         </div>
       )}
+    </>
+  );
+}
+
+/** Operator webhook (backend/app/notify.py). Edits stay local until saved; the stored URL is never shown. */
+function NotificationsTab() {
+  const { settings } = useConfig();
+  const stored = settings.notify ?? null;
+  return <NotificationsForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function NotificationsForm({ stored }: { stored: AppSettings["notify"] }) {
+  const [form, setForm] = useState<NotifyForm>(() => notifyFormFrom(stored));
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const uid = useId();
+  const urlError = webhookUrlError(form.url);
+  const delayErr = delayError(form.delay);
+  const noUrl = missingUrl(form, stored);
+
+  function edit(patch: Partial<NotifyForm>) {
+    setForm((cur) => ({ ...cur, ...patch }));
+    setDirty(true);
+  }
+  function toggleEvent(ev: NotifyForm["events"][number], on: boolean) {
+    edit({ events: on ? [...form.events.filter((e) => e !== ev), ev] : form.events.filter((e) => e !== ev) });
+  }
+  async function save() {
+    const patch = notifyPatch(form);
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ notify: patch }); // the saved settings re-key this form, resetting it
+    setSaving(false);
+    if (ok) {
+      setDirty(false);
+      toast("Notification settings saved", "success");
+    }
+  }
+  async function sendTest() {
+    setTesting(true);
+    const res = await testNotification();
+    setTesting(false);
+    if (res.ok) toast(`Test sent (HTTP ${res.status ?? "ok"}).`, "success");
+    else toast(`Test not delivered: ${res.error ?? (res.status ? `HTTP ${res.status}` : "unknown error")}.`, "error", 7000);
+  }
+
+  return (
+    <>
+      <SectionHead title="Notifications" />
+      <p className="modal-help">
+        Posts a short message to one webhook when an unattended run needs you: a serious finding, or an approval or
+        question that nobody has answered. Only the pentest name, the finding title, severity and id, or the agent
+        name and tool leave this machine; never commands, request bodies, questions or loot.
+      </p>
+      <label className="ts-check">
+        <input type="checkbox" checked={form.enabled} onChange={(e) => edit({ enabled: e.target.checked })} />
+        Send notifications
+      </label>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-url`}>Webhook URL</label>
+        <input
+          id={`${uid}-url`}
+          className="ui-input mono nt-url"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={form.url}
+          disabled={form.clearUrl}
+          placeholder={stored?.url_set ? `Stored: ${stored.url_hint || "set"} (type to replace)` : "https://hooks.example.com/…"}
+          aria-invalid={!!urlError}
+          onChange={(e) => edit({ url: e.target.value })}
+        />
+        {urlError
+          ? <span className="ui-field-hint error" role="alert">{urlError}</span>
+          : <p className="modal-help">Stored encrypted. Most chat webhooks carry their token in the URL, so treat it as a secret.</p>}
+        {stored?.url_set && (
+          <label className="ts-check">
+            <input type="checkbox" checked={form.clearUrl} onChange={(e) => edit({ clearUrl: e.target.checked, url: "" })} />
+            Remove the stored URL
+          </label>
+        )}
+      </div>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-format`}>Format</label>
+        <select id={`${uid}-format`} className="ui-input" value={form.format} onChange={(e) => edit({ format: e.target.value as NotifyForm["format"] })}>
+          {NOTIFY_FORMATS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+      </div>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-sev`}>Minimum finding severity</label>
+        <select id={`${uid}-sev`} className="ui-input" value={form.minSeverity} onChange={(e) => edit({ minSeverity: e.target.value as NotifyForm["minSeverity"] })}>
+          {NOTIFY_SEVERITIES.map((sv) => <option key={sv} value={sv}>{sv}</option>)}
+        </select>
+      </div>
+      <fieldset className="modal-option nt-events">
+        <legend>Notify on</legend>
+        {NOTIFY_EVENTS.map((ev) => (
+          <label key={ev.value} className="ts-check" title={ev.hint}>
+            <input type="checkbox" checked={form.events.includes(ev.value)} onChange={(e) => toggleEvent(ev.value, e.target.checked)} />
+            {ev.label}
+          </label>
+        ))}
+      </fieldset>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-delay`}>Waiting delay (seconds)</label>
+        <input id={`${uid}-delay`} className="ui-input nt-delay" inputMode="numeric" value={form.delay}
+          aria-invalid={!!delayErr} onChange={(e) => edit({ delay: e.target.value })} />
+        {delayErr
+          ? <span className="ui-field-hint error" role="alert">{delayErr}</span>
+          : <p className="modal-help">An approval or question notifies only if it is still waiting after this long, so requests the autonomy policy decides never notify.</p>}
+      </div>
+      {noUrl && <span className="ui-field-hint error" role="note">Add a webhook URL, or nothing will be sent.</span>}
+      <div className="modal-form-actions">
+        <Button icon="send" disabled={testing || dirty || !stored?.url_set} onClick={() => void sendTest()}
+          title={dirty ? "Save first" : !stored?.url_set ? "Save a webhook URL first" : "Send one test message now"}>
+          {testing ? "Sending…" : "Send test"}
+        </Button>
+        {dirty && <Button onClick={() => { setForm(notifyFormFrom(stored)); setDirty(false); }} disabled={saving}>Discard</Button>}
+        <Button variant="primary" disabled={!dirty || saving || !!urlError || !!delayErr} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
     </>
   );
 }

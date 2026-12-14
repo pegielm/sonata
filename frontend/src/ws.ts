@@ -582,6 +582,7 @@ export async function saveSettings(settings: {
   auto_resume_on_restart?: boolean;
   powershell_tool?: boolean;
   agent_shells?: string[];
+  notify?: NotifyPatch;
 }) {
   try {
     const res = await api("/api/settings", {
@@ -1592,6 +1593,7 @@ export const stopTarget = (pentestId: string) => targetAction(pentestId, "stop")
 export const restartTarget = (pentestId: string) => targetAction(pentestId, "restart");
 
 import { asTrafficItem, type ReplayResult, type TrafficDetail, type TrafficItem } from "./traffic";
+import type { NotifyPatch } from "./notifySettings";
 
 // ---- Usage, coverage, autonomy, sandbox status, lessons, retest ----
 import type {
@@ -2240,5 +2242,17 @@ export async function replayExchange(
     return data as ReplayResult;
   } catch {
     return { failed: "The backend did not answer." };
+  }
+}
+
+/** Send one test message to the configured notification webhook. */
+export async function testNotification(): Promise<{ ok: boolean; status?: number; error?: string }> {
+  try {
+    const res = await api("/api/settings/notify/test", { method: "POST" });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; status?: number; error?: string } | null;
+    if (!res.ok || !data) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: data.ok === true, status: data.status, error: data.error };
+  } catch {
+    return { ok: false, error: "the backend did not answer" };
   }
 }

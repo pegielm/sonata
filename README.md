@@ -83,6 +83,8 @@ the agents produce is stored as plain Markdown files that you can read and edit.
   rate flags for their scanners.
 - **Traffic view and replay.** Every recorded HTTP exchange can be inspected byte for byte, linked to the
   findings that cite it, and replayed by the operator inside the engagement scope.
+- **Notifications.** An optional webhook (generic JSON, Slack-compatible or Discord) tells you about
+  serious findings and about approvals or questions left waiting during an unattended run.
 - **Optional extras:** a Docker execution sandbox, a Playwright browser tool, OpenTelemetry tracing,
   and OS keyring storage for API keys.
 
@@ -308,6 +310,17 @@ that agents run.
 - per-model prices for the cost estimate
 - automatic resume of autonomous engagements after a restart
 - agent shells
+- notifications (see below)
+
+**Notifications** post a short message to one webhook when an unattended run needs you. Choose any of: a
+new finding at or above a minimum severity, a finding that was validated, an approval request or an agent
+question that is still waiting after a delay (default 30 s; requests the autonomy policy decides on its
+own never notify). Formats are generic JSON, Slack-compatible (`{"text": ...}`, also accepted by
+Mattermost and Rocket.Chat) and Discord (`{"content": ...}`). Only the engagement name, a finding's title,
+severity and id, or the agent name, tool and approval reason are sent; commands, request bodies,
+question text and loot stay local. Deliveries are rate-limited and each event is sent once. The webhook
+URL is encrypted at rest like an API key and is never returned by the API; **Send test** checks it. The
+same settings are available as `notify` in `PUT /api/settings`.
 
 ---
 
@@ -664,7 +677,7 @@ If you expose sonata beyond localhost, set a strong `SONATA_TOKEN` and put TLS i
 
 ### Secrets at rest
 
-sonata encrypts provider API keys and MCP server secrets in the database. It uses the first available
+sonata encrypts provider API keys, MCP server secrets and the notification webhook URL in the database. It uses the first available
 backend:
 
 1. the OS keyring (requires the `keyring` extra)

@@ -218,6 +218,9 @@ class SettingsBody(BaseModel):
     # operator_shell: shells the agent run_shell tool may use, ordered (first = default). "auto" = the host's
     # resolved shell (+ PowerShell when powershell_tool is on).
     agent_shells: list[str] | None = None
+    # notify.py: operator webhook {enabled, url, format, min_severity, events, delay_s}. A missing / null url
+    # keeps the stored one, "" clears it. Validated in notify.merge_update (422 on a bad value).
+    notify: dict | None = None
 
     @field_validator("agent_shells")
     @classmethod
