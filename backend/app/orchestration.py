@@ -206,6 +206,8 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
                 "needs_info_reason": (finding_gate.coerce_needs_info_reason(p.get("needs_info_reason")) or None)
                 if status == finding_gate.NEEDS_INFO else "",
                 "next_step": p.get("next_step"),
+                # the validation trail credits the VALIDATOR (not the finding's author) with this verdict
+                "validated_by": session_id or None,
             }
             return knowledge.update_finding(base, p.get("id", ""), patch)
         except Exception:
@@ -546,6 +548,10 @@ async def launch_agent(
         os.makedirs(work_dir, exist_ok=True)
     except Exception:
         work_dir = None  # fall back to the shared outputs/work in the prompt
+    try:  # agents Glob outputs/findings/*.md for dedup before the first finding exists (a "does not exist" error)
+        os.makedirs(os.path.join(base, "findings"), exist_ok=True)
+    except Exception:
+        pass
     # A custom prompt overrides the role's wording but NOT its tool grants.
     _autonomy.prepare_launch(pentest)  # autonomy level → phase gate auto-advance + policy task (no-op if supervised)
     sys_prompt = (

@@ -39,6 +39,32 @@ from . import fingerprint as _fp
 SECTION_DIRS = ("overview", "attack-surface", "findings", "validation", "final")
 FINDINGS_DIR = "findings"
 
+# A model occasionally leaks its tool-call markup into ONE argument, swallowing the arguments after it, e.g.
+#   impact = 'Unauthenticated read ...</impact>\n<parameter name="mitigation">Resolve the path ...'
+# (seen in a real run: the finding lost its mitigation and CVSS). Split such a value back into its fields.
+_PARAM_LEAK_RE = re.compile(r'</[A-Za-z_][\w-]*>\s*<parameter name="([A-Za-z_][\w-]*)">')
+_PARAM_TAIL_RE = re.compile(r'\s*</(?:parameter|[A-Za-z_][\w-]*)>\s*$')
+
+
+def repair_leaked_params(d: dict) -> dict:
+    """Undo leaked `</field>\n<parameter name="other">` markup inside string arguments: the text before the
+    first marker stays in its field; each following part goes to the field it names, when that field is empty."""
+    if not isinstance(d, dict) or not any(isinstance(v, str) and '<parameter name="' in v for v in d.values()):
+        return d
+    out = dict(d)
+    for k, v in list(d.items()):
+        if not isinstance(v, str) or '<parameter name="' not in v:
+            continue
+        parts = _PARAM_LEAK_RE.split(v)
+        if len(parts) < 3:
+            continue
+        out[k] = parts[0].strip()
+        for name, val in zip(parts[1::2], parts[2::2]):
+            val = _PARAM_TAIL_RE.sub("", val).strip()
+            if name and name != k and not str(out.get(name) or "").strip():
+                out[name] = val
+    return out
+
 # Where a data `kind` is filed: (section, subfolder). An empty subfolder = the section root (the
 # headline docs); detail kinds nest into subfolders so the overview folder reads like a small report:
 #   overview/<main overview docs>.md  +  overview/components/  overview/endpoints/  overview/tech/ …
@@ -225,6 +251,7 @@ class FileStore:
         return self._shape_data(meta, body, section, base, p)
 
     def write_finding(self, base: str, finding: dict) -> dict:
+        finding = repair_leaked_params(finding)
         title = (finding.get("title") or "untitled finding").strip()
         item_id = f"finding-{_slug(title)}"
         now = _now()
@@ -341,6 +368,7 @@ class FileStore:
         return None
 
     def update_finding(self, base: str, fid: str, patch: dict) -> dict | None:
+        patch = repair_leaked_params(patch)
         path = self._resolve_finding_path(base, fid)
         if path is None or not path.exists():
             return None
