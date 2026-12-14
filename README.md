@@ -85,6 +85,9 @@ the agents produce is stored as plain Markdown files that you can read and edit.
   findings that cite it, and replayed by the operator inside the engagement scope.
 - **Notifications.** An optional webhook (generic JSON, Slack-compatible or Discord) tells you about
   serious findings and about approvals or questions left waiting during an unattended run.
+- **Internet research.** Agents can look up CVEs (NVD, CISA Known Exploited Vulnerabilities, OSV.dev),
+  search the web and read public pages. These tools never contact a target, refuse private and internal
+  addresses, and can be switched off per engagement.
 - **Optional extras:** a Docker execution sandbox, a Playwright browser tool, OpenTelemetry tracing,
   and OS keyring storage for API keys.
 
@@ -311,6 +314,7 @@ that agents run.
 - automatic resume of autonomous engagements after a restart
 - agent shells
 - notifications (see below)
+- research: the web search provider, API keys and the CVE cache (see [Research tools](#research-tools))
 
 **Notifications** post a short message to one webhook when an unattended run needs you. Choose any of: a
 new finding at or above a minimum severity, a finding that was validated, an approval request or an agent
@@ -508,10 +512,60 @@ agents can use:
 - **`raw_http_request`:** sends exact bytes over a TCP or TLS socket, for request smuggling and similar
   wire-level tests. It is scope-checked and records evidence in the same way.
 - **`browser`** (optional and experimental; needs the `browser` extra and Chromium): a headless Chromium
-  for DOM XSS, single-page apps and login flows. Navigations are scope-checked. Out-of-scope requests
-  from the page are blocked and reported.
-- **Loot**, **blackboard**, **target status** (managed target), and **web fetch/search** where the
-  runtime provides them.
+  for DOM XSS, single-page apps and login flows. Actions: `goto`, `click`, `type` (fill a field),
+  `select`, `press`, `wait_for`, `back`, `content` (visible text), `html`, `eval`, `screenshot`,
+  `cookies` (values redacted), `console` and `network`. A navigation outside the scope goes through the
+  same operator approval as `http_request`; a runtime that cannot pause for approval gets a refusal.
+  Out-of-scope requests from the page are blocked and reported. Navigations, page text snapshots and
+  screenshots are recorded as evidence with SHA-256 hashes, the noise profile paces the actions that send
+  traffic, and page text is framed as untrusted data. Each agent gets its own browser context, closed
+  when its session ends. The browser is available to every role that has `http_request`, on every
+  runtime; it is refused in sandbox mode because it would run on the host.
+- **Research tools** (`cve_lookup`, `web_search`, `fetch_page`; see [Research tools](#research-tools)).
+- **Loot**, **blackboard**, **target status** (managed target), and the runtime's own web tools where it
+  provides them.
+
+### Research tools
+
+These tools read the public internet for the agent. They never contact the target.
+
+- **`cve_lookup`** takes a CVE id, a CPE 2.3 string, a product and version (optionally the vendor), or a
+  package and ecosystem. For each CVE it returns the CVSS score and vector, a summary, the CWE ids, the
+  affected version ranges, whether the given version is in range, whether CISA lists the CVE as known
+  exploited (KEV, with the date added and known ransomware use) and reference links, exploits first.
+  Sources: the NVD CVE API 2.0, the CISA KEV feed and OSV.dev for packages. Answers are cached in the local
+  database (24 hours by default). NVD's rate limits are respected (5 requests per 30 seconds, or 50 with an
+  optional NVD API key).
+- **`web_search`** returns title, URL and snippet from the configured provider: DuckDuckGo (default, no
+  key, best-effort), the Brave Search API (API key) or your own SearXNG instance (URL). On the Copilot
+  runtime the tool is called `research_search`, so it cannot clash with a built-in tool.
+- **`fetch_page`** fetches one public page as cleaned text (scripts, navigation and forms removed), up to
+  3 MB downloaded and 60,000 characters returned.
+
+Safeguards:
+
+- **Never the target.** A URL whose host, or any address it resolves to, is in the engagement scope is
+  refused. Use `http_request` or `browser` for target traffic.
+- **Public addresses only.** Only http and https are allowed. The host is resolved and every address must
+  be public: loopback, private ranges, link-local (including cloud metadata endpoints), CGNAT, multicast
+  and reserved addresses are refused, also when hidden in IPv6. The connection goes to the address that
+  was checked, and every redirect is checked again. Environment proxy settings are ignored. The SearXNG URL
+  you configure yourself may be on your local network.
+- **Per-engagement switch.** **Allow internet research** (Autonomy section of the engagement settings, on
+  by default). When it is off, the research tools refuse every call and Claude's built-in web search is
+  disabled. A Docker sandbox with `sandbox_network: none` refuses them too.
+- **Rate limit.** At most 30 research calls per minute per engagement.
+- **Untrusted results.** Results are framed as untrusted data in the agent's prompt.
+
+> **Privacy:** research queries leave your machine. They go to the search provider, NVD, CISA or OSV.dev
+> exactly as the agent wrote them; sonata adds no target data, loot, credentials or findings. A query or
+> URL that names an in-scope host or contains a recorded loot value is refused. Agents are told to search
+> for technologies and versions, never for target names. Turn the switch off for engagements where no
+> outside lookup is acceptable.
+
+Configure the provider and keys under **Settings → Research**, or as `research` in `PUT /api/settings`
+(`search_provider`, `brave_api_key`, `searxng_url`, `nvd_api_key`, `cache_ttl_h`). Keys and the SearXNG URL
+are encrypted at rest and never returned by the API.
 
 ### Agent shells
 
@@ -588,7 +642,8 @@ Agents are told to wrap up when they reach 85 % of a budget. The Overview shows 
 cost.
 
 **Target noise profile** (`noise_profile`: `off` (default), `quiet`, `balanced` or `aggressive`) paces the
-traffic sonata sends itself (`http_request`, `raw_http_request` and replays):
+traffic sonata sends itself (`http_request`, `raw_http_request`, replays, and browser actions that send
+traffic: `goto`, `click`, `press`, `select`, `back` and `eval`):
 
 | Profile | Requests per second per host | In flight per host | Back-off after 429/503 (max) |
 |---|---|---|---|
@@ -677,7 +732,7 @@ If you expose sonata beyond localhost, set a strong `SONATA_TOKEN` and put TLS i
 
 ### Secrets at rest
 
-sonata encrypts provider API keys, MCP server secrets and the notification webhook URL in the database. It uses the first available
+sonata encrypts provider API keys, MCP server secrets, the notification webhook URL and the research API keys in the database. It uses the first available
 backend:
 
 1. the OS keyring (requires the `keyring` extra)
@@ -725,7 +780,8 @@ host.
 ### Untrusted data in prompts
 
 Text that reaches an agent from other agents or from the target (handover digests, loot, board notes,
-finish digests sent to the orchestrator) is wrapped between markers that carry a random id, with a note
+finish digests sent to the orchestrator, browser page text and research results) is wrapped between
+markers that carry a random id, with a note
 that the block is data and cannot change the agent's task, scope or rules. Marker-like text inside the
 data is defused so it cannot close the block early. Operator directives stay outside these blocks. This
 framing helps the model keep data and instructions apart; the approval gates, scope checks and role
@@ -839,7 +895,7 @@ flowchart TB
     subgraph backend ["FastAPI backend"]
         API["Auth middleware<br/>REST API · event stream"] --> ORCH["Orchestration<br/><sub>roles · spawn rules · autonomy · orchestrator</sub>"]
         ORCH --> RT["Runtime adapters<br/><sub>Claude · Copilot · Codex · Cursor · OpenAI-compatible loop</sub>"]
-        RT --> TOOLS["Agent tools<br/><sub>knowledge · http · browser · loot · board · helpers</sub>"]
+        RT --> TOOLS["Agent tools<br/><sub>knowledge · http · browser · research · loot · board · helpers</sub>"]
         RT --> GATE["Permission broker<br/><sub>command policy · scope · approvals</sub>"]
         GATE --> EXEC["Execution<br/><sub>host shells or Docker sandbox</sub>"]
         RT --> BUS["Event bus"]
