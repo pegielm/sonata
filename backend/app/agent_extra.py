@@ -5,7 +5,8 @@ Grants (structural, not prompt wording):
   * browser        — roles that already get http_request (agent_http.granted);
   * propose_lesson — the reporter only.
 Runtimes: own loop (`register_openai`), Claude (`claude_tools`), Codex / Cursor bridge (`bridge_dispatch`, where a
-gated out-of-scope navigation is REFUSED because the bridge cannot pause for the operator). Copilot: not wired.
+gated out-of-scope navigation is REFUSED because the bridge cannot pause for the operator), Copilot (registered in
+copilot_adapter with the same operator gate as its permission requests).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ def lesson_granted(role_def: Any) -> bool:
     return getattr(role_def, "key", None) == "reporter"
 
 
-_BROWSER_RUNTIMES = ("openai", "claude", "codex", "cursor")
+_BROWSER_RUNTIMES = ("openai", "claude", "codex", "cursor", "copilot")
 
 
 def prompt_hints(role_def: Any, runtime: str | None) -> str:
@@ -51,7 +52,7 @@ def prompt_hints(role_def: Any, runtime: str | None) -> str:
     out = ""
     if browser_granted(role_def) and rt in _BROWSER_RUNTIMES:
         out += ("\nBROWSER: for DOM XSS, single-page-app flows or login UIs that plain HTTP can't exercise, use the "
-                "`browser` tool (goto / click / type / console / screenshot …; console() shows script errors and "
+                "`browser` tool (goto / click / type / select / content / console / screenshot …; console() shows script errors and "
                 "alert()s, which is how you observe a DOM XSS firing) — it is optional and may report that it is "
                 "unavailable." + ("\n" + browser_tool.BRIDGE_EXAMPLE if bridge else "\n"))
     if lesson_granted(role_def) and rt in ("openai", "claude", "codex", "cursor"):
