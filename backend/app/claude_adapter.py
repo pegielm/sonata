@@ -361,10 +361,19 @@ def role_max_turns(role_def: Any, pentest: dict | None = None) -> int | None:
     return None  # no default cap — SDK max_turns=None runs until the task is done (or a budget stops it)
 
 
+# The Claude CLI's BUILT-IN subagent tools. A sonata agent must fan out through the platform (spawn_agent /
+# spawn_subagent): a native subagent bypasses the agent cap, budgets, roster runtimes, the transcript and the
+# validation pipeline. In real runs researchers "spawned a validator" with the built-in Agent tool, so their
+# findings never reached a real validator. ("Task" is the tool's older name.)
+NATIVE_SUBAGENT_TOOLS = ("Agent", "Task")
+
+
 def _disallowed_tools(role_def: Role, pentest_id: str | None) -> list[str]:
-    """The role's structural no_tools, plus Claude's built-in WebSearch when the pentest switched internet
-    research off (the platform's own research tools refuse in that case too)."""
+    """The role's structural no_tools, the CLI's built-in subagent tools (NATIVE_SUBAGENT_TOOLS), plus Claude's
+    built-in WebSearch when the pentest switched internet research off (the platform's own research tools
+    refuse in that case too)."""
     out = list(role_def.no_tools or [])
+    out += [t for t in NATIVE_SUBAGENT_TOOLS if t not in out]
     from . import research as _research  # lazy
 
     if not _research.enabled_for(_pentest_doc(None, pentest_id)) and "WebSearch" not in out:
@@ -1056,6 +1065,12 @@ def build_options(
             # MCP calls are sanctioned by the operator configuring + attaching the server, so allow them
             # (the escalation gate below still covers native shell/file heavy commands).
             return _ALLOW
+        if tool_name in NATIVE_SUBAGENT_TOOLS:  # belt and braces: also in disallowed_tools
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": (
+                                               "REFUSED: the built-in subagent tool is not available here. Hand "
+                                               "work on with the spawn_agent tool (pipeline roles: validator, "
+                                               "reporter, ...) or spawn_subagent (a short helper job).")}}
         # The SDK's Bash tool runs in this host's resolved shell (Git Bash on Windows) — classify with it.
         _shell = _operator_shell.shell_kind() if tool_name == "Bash" else None
         hard = hard_deny_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd)

@@ -70,8 +70,19 @@ class SandboxedCLITransport(_Base):  # type: ignore[misc,valid-type]
 
     def _build_command(self) -> list[str]:
         cmd = super()._build_command()  # [docker, --output-format, stream-json, …] — the SDK's own flags
-        argv, self._exec_id = self._plan.argv([_sandbox.CLI_SPECS["claude"].cmd, *cmd[1:]])
+        argv, self._exec_id = self._plan.argv([_sandbox.CLI_SPECS["claude"].cmd, *cmd[1:]], self._cli_env())
         return argv
+
+    def _cli_env(self) -> dict[str, str]:
+        """The environment the SDK starts the `docker exec` client with: os.environ (quarantined) + the runtime's
+        own credential + `options.env` (ENABLE_TOOL_SEARCH, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, a gateway URL…).
+        Variables cross into the container BY NAME (sandbox.cli_env_names), so their names must be known here —
+        with only os.environ, every `options.env` setting silently stayed outside the container."""
+        import os
+
+        from . import envguard
+        return {**os.environ, **envguard.runtime_auth("claude"),
+                **{k: str(v) for k, v in (getattr(self._options, "env", None) or {}).items() if v is not None}}
 
     async def connect(self) -> None:
         import anyio

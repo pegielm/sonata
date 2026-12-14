@@ -677,7 +677,10 @@ class CliSpec:
 CLI_SPECS: dict[str, CliSpec] = {
     # ~/.claude/.credentials.json (and ~/.claude.json, config+state the CLI rewrites → NOT mounted by default):
     # verified in claude_agent_sdk/_internal/session_resume.py::_copy_auth_files. ANTHROPIC_API_KEY: same file.
-    "claude": CliSpec("claude", (".claude/.credentials.json",), ("ANTHROPIC_API_KEY",),
+    # ENABLE_TOOL_SEARCH / ANTHROPIC_BASE_URL: set by build_options (tools loaded up front; an Anthropic-compatible
+    # gateway). Not forwarding them made a containerized worker defer its tools and ignore a gateway.
+    "claude": CliSpec("claude", (".claude/.credentials.json",),
+                      ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ENABLE_TOOL_SEARCH"),
                       ("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_")),
     # ~/.codex is the codex home (openai_codex/client.py::default_codex_home). The `auth.json` file name inside
     # it is UNVERIFIED here (not in the SDK sources) — override with SONATA_SANDBOX_CREDS_CODEX if it differs.
