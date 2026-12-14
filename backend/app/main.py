@@ -430,7 +430,7 @@ async def list_roles() -> list[dict]:
 
 @app.get("/api/pentests")
 async def list_pentests() -> list[dict]:
-    return list(PENTESTS.values())
+    return [public_pentest(p) for p in PENTESTS.values()]
 
 
 @app.get("/api/pentests/{pid}")
@@ -469,9 +469,30 @@ def _scope_warning(pentest: dict) -> str | None:
             "('exclude X' / 'Out of scope: X') — on their own line or sentence.")
 
 
+# target_env values are write-only (like provider keys): the API shows the KEYS, never the values. A PUT
+# that sends a value back as this placeholder keeps the stored value.
+ENV_MASK = "********"
+
+
+def public_pentest(pentest: dict) -> dict:
+    env = pentest.get("target_env")
+    if isinstance(env, dict) and env:
+        return {**pentest, "target_env": {k: ENV_MASK for k in env}}
+    return pentest
+
+
+def _keep_masked_env(new: dict, old: dict | None) -> None:
+    env = new.get("target_env")
+    if not isinstance(env, dict):
+        return
+    prev = (old or {}).get("target_env") or {}
+    new["target_env"] = {k: (prev.get(k, "") if v == ENV_MASK else v) for k, v in env.items()}
+
+
 def _with_scope_warning(pentest: dict) -> dict:
     w = _scope_warning(pentest)
-    return {**pentest, "scope_warning": w} if w else pentest
+    out = public_pentest(pentest)
+    return {**out, "scope_warning": w} if w else out
 
 
 @app.post("/api/pentests")
@@ -515,7 +536,9 @@ async def update_pentest(pid: str, body: PentestBody) -> dict:
     old_base = _outputs_dir(PENTESTS[pid])
     from . import preflight as _pf
     auth_before = _pf.auth_snapshot(PENTESTS[pid])
-    PENTESTS[pid] = {"id": pid, **body.model_dump(), "agents": agents, "status": status, **keep}
+    new = {"id": pid, **body.model_dump(), "agents": agents, "status": status, **keep}
+    _keep_masked_env(new, PENTESTS[pid])
+    PENTESTS[pid] = new
     _pf.invalidate_authorization(PENTESTS[pid], auth_before)
     if _is_managed_dir(old_base):  # working_dir changed away from the app-owned dir → migrate runtime files
         from . import relocate

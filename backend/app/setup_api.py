@@ -62,11 +62,11 @@ async def activate_core(pentest: dict, *, force: bool = False, launch: bool = Fa
     summary = preflight.summary(checks)
     errors = [c for c in checks if c.get("level") == "error"]
     if errors and not force:
-        return {"ok": False, "pentest": pentest, "checks": checks, "summary": summary, "launched": []}
+        return {"ok": False, "pentest": _public(pentest), "checks": checks, "summary": summary, "launched": []}
     pentest["status"] = "active"
     db.put("pentests", pentest["id"], pentest)
     launched = await _launch_first_stage(pentest) if launch else []
-    return {"ok": True, "pentest": pentest, "checks": checks, "summary": summary, "launched": launched}
+    return {"ok": True, "pentest": _public(pentest), "checks": checks, "summary": summary, "launched": launched}
 
 
 @router.post("/api/pentests/{pid}/activate")
@@ -92,7 +92,7 @@ async def activate_pentest(pid: str, body: ActivateBody) -> dict:
         raise HTTPException(status_code=409, detail={
             "detail": "Preflight found blocking errors. Resolve them or activate with force=true.",
             "checks": result["checks"], "summary": result["summary"]})
-    return {"pentest": result["pentest"], "checks": result["checks"], "summary": result["summary"],
+    return {"pentest": _public(result["pentest"]), "checks": result["checks"], "summary": result["summary"],
             "launched": result["launched"]}
 
 
@@ -170,4 +170,12 @@ async def start_setup(body: SetupStartBody) -> dict:
                                  seed_text=body.seed_text)
     if session.get("error"):
         raise HTTPException(status_code=409, detail=session["error"])
-    return {"pentest": pentest, "session": {"id": session["id"], "name": session.get("name"), "kind": "setup"}}
+    return {"pentest": _public(pentest), "session": {"id": session["id"], "name": session.get("name"), "kind": "setup"}}
+
+
+def _public(pentest: dict | None) -> dict | None:
+    """target_env values are write-only (main.public_pentest)."""
+    if not isinstance(pentest, dict):
+        return pentest
+    env = pentest.get("target_env")
+    return {**pentest, "target_env": {k: "********" for k in env}} if isinstance(env, dict) and env else pentest

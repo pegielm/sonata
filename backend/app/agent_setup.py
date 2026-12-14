@@ -300,9 +300,79 @@ def _apply_roster_ops(pentest: dict, patch: dict) -> str | None:
 
 _ROSTER_KEYS = ("set_roster", "agents", "set_seat", "set_all_seats", "load_preset")
 
+# Fields that make sonata run a command on THIS host (the managed target). The setup agent reads attacker-
+# reachable text (target docs, pasted briefs), so it may only PROPOSE these: the operator sees the exact
+# command, working dir and env keys and must answer yes.
+TARGET_EXEC_FIELDS = ("target_start_cmd", "target_stop_cmd", "target_cwd", "target_env")
+_AUTONOMY_RANK = {None: 0, "supervised": 0, "assisted": 1, "autonomous": 2}
+
+
+def _weakenings(pentest: dict, patch: dict) -> list[str]:
+    """Human-readable list of the safety settings `patch` would WEAKEN (sandbox off / looser, autonomy up,
+    auto-approvals on, new allow-listed rule ids, automatic answers on). Tightening changes are not listed."""
+    out = []
+
+    def changed(k: str) -> bool:
+        return k in patch and patch[k] != pentest.get(k)
+
+    if changed("sandbox") and (pentest.get("sandbox") or "off") != "off" and patch["sandbox"] in (None, "off"):
+        out.append(f"sandbox: {pentest.get('sandbox')} -> off")
+    if changed("sandbox_network") and patch["sandbox_network"] == "host":
+        out.append(f"sandbox_network: {pentest.get('sandbox_network') or 'bridge'} -> host")
+    for k in ("sandbox_strict", "sandbox_readonly_root"):
+        if changed(k) and pentest.get(k) and not patch[k]:
+            out.append(f"{k}: on -> off")
+    if changed("autonomy") and _AUTONOMY_RANK.get(patch["autonomy"], 2) > _AUTONOMY_RANK.get(pentest.get("autonomy"), 0):
+        out.append(f"autonomy: {pentest.get('autonomy') or 'supervised'} -> {patch['autonomy']}")
+    for k in ("auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions"):
+        if changed(k) and patch[k] and not pentest.get(k):
+            out.append(f"{k}: off -> ON")
+    if "allowed_rule_ids" in patch:
+        new = sorted(set(patch.get("allowed_rule_ids") or []) - set(pentest.get("allowed_rule_ids") or []))
+        if new:
+            out.append("allowed_rule_ids: + " + ", ".join(map(str, new)))
+    return out
+
+
+def target_exec_lines(src: dict) -> list[str]:
+    """The managed-target execution settings as shown to the operator (env: KEYS only, never values)."""
+    lines = []
+    for k in ("target_start_cmd", "target_stop_cmd", "target_cwd"):
+        v = str(src.get(k) or "").strip()
+        if v:
+            lines.append(f"{k}: {v}")
+    env = src.get("target_env")
+    if isinstance(env, dict) and env:
+        lines.append("target_env keys: " + ", ".join(sorted(map(str, env))))
+    return lines
+
+
+async def _consent_for_risky_patch(pentest: dict, patch: dict,
+                                   ask: Callable[[str], Awaitable[str]] | None) -> str | None:
+    """None when `patch` needs no consent or the operator said yes; else the refusal text."""
+    exec_keys = [k for k in TARGET_EXEC_FIELDS if k in patch and patch[k] != pentest.get(k)]
+    weak = _weakenings(pentest, patch)
+    if not exec_keys and not weak:
+        return None
+    parts = []
+    if exec_keys:
+        shown = target_exec_lines({k: patch.get(k) for k in exec_keys})
+        parts.append("The setup agent wants to set the MANAGED TARGET command that sonata will run on this "
+                     "host:\n  " + ("\n  ".join(shown) or "(clear the target command settings)"))
+    if weak:
+        parts.append("It also wants to LOWER these safety settings:\n  " + "\n  ".join(weak))
+    if ask is None or not _yes(await ask("\n".join(parts) + "\nApply exactly this? (yes/no)")):
+        return ("ERROR: the operator did not approve "
+                + ("the managed-target command" if exec_keys else "")
+                + (" and " if exec_keys and weak else "")
+                + ("lowering " + "; ".join(weak) if weak else "")
+                + ". Nothing was changed. Ask the operator to set these in the UI instead.")
+    return None
+
 
 async def _update_setup(pentest: dict, args: dict, *, session_id: str,
-                        publish: Callable[[dict], Awaitable[None]]) -> str:
+                        publish: Callable[[dict], Awaitable[None]],
+                        ask: Callable[[str], Awaitable[str]] | None = None) -> str:
     from . import relocate
     from .db import db
     from .schemas import PentestBody
@@ -335,6 +405,10 @@ async def _update_setup(pentest: dict, args: dict, *, session_id: str,
     except Exception as exc:  # pydantic ValidationError (+ anything else)
         pentest["agents"] = before_agents
         return f"ERROR: invalid value(s), nothing was changed: {exc}"
+    refusal = await _consent_for_risky_patch(pentest, patch, ask)
+    if refusal:
+        pentest["agents"] = before_agents
+        return refusal
     auth_before = __import__("app.preflight", fromlist=["x"]).auth_snapshot(pentest)
     relocate.apply_change(pentest, lambda: pentest.update(patch))  # working_dir change → migrate runtime files
     from . import preflight as _pf
@@ -342,6 +416,8 @@ async def _update_setup(pentest: dict, args: dict, *, session_id: str,
     db.put("pentests", pentest["id"], pentest)
     # Published patch carries top-level fields; a roster change shows as the resulting `agents` list.
     pub_patch = dict(patch)
+    if isinstance(pub_patch.get("target_env"), dict):  # values are write-only (main.public_pentest)
+        pub_patch["target_env"] = {k: "********" for k in pub_patch["target_env"]}
     if had_roster_op:
         pub_patch["agents"] = pentest.get("agents") or []
     await publish({"kind": "setup_update", "session_id": session_id, "pentest_id": pentest["id"],
@@ -356,6 +432,21 @@ async def _run_preflight(pentest: dict, args: dict, *, ask: Callable[[str], Awai
     from . import preflight
     probe = _as_bool(args.get("probe"))
     verify = _as_bool(args.get("verify"))
+    if verify and (pentest.get("target_start_cmd") or "").strip():
+        # The live verification STARTS the managed target (a host command) when it is not running.
+        from . import target_manager as _tm
+        try:
+            st = await _tm.status(pentest.get("id"), log_lines=0, probe_external=False)
+            running = bool(st.get("pid"))
+        except Exception:  # noqa: BLE001
+            running = False
+        if not running:
+            q = ("The live verification will START the managed target on this host:\n  "
+                 + "\n  ".join(target_exec_lines(pentest)) + "\n(then stop it again). Run it? (yes/no)")
+            if not _yes(await ask(q)):
+                return json.dumps({"verified": False, "reason": "the operator declined starting the managed "
+                                   "target; run run_preflight without verify, or ask the operator to verify "
+                                   "from the UI"}, indent=1)
     if probe:
         targets = preflight._targets(pentest)
         q = ("Probe the targets now? This sends ONE request to each: " + ", ".join(targets or ["(none)"]) +
@@ -369,7 +460,8 @@ async def _run_preflight(pentest: dict, args: dict, *, ask: Callable[[str], Awai
 
 
 async def _apply_fix(pentest: dict, args: dict, *, session_id: str,
-                     publish: Callable[[dict], Awaitable[None]]) -> str:
+                     publish: Callable[[dict], Awaitable[None]],
+                     ask: Callable[[str], Awaitable[str]] | None = None) -> str:
     from . import preflight, relocate
     from .db import db
     if pentest.get("status", "active") != "draft":
@@ -381,6 +473,9 @@ async def _apply_fix(pentest: dict, args: dict, *, session_id: str,
         return (f"ERROR: no applicable fix for check {args.get('check_id')!r}. Checks with a fix right now: "
                 f"{have or '(none)'}. Example: {{\"check_id\": \"{(have or ['pipeline.roster_empty'])[0]}\"}}")
     patch = {k: v for k, v in (fix.get("patch") or {}).items() if k != "status"}
+    refusal = await _consent_for_risky_patch(pentest, patch, ask)
+    if refusal:
+        return refusal
     relocate.apply_change(pentest, lambda: pentest.update(patch))
     db.put("pentests", pentest["id"], pentest)
     await publish({"kind": "setup_update", "session_id": session_id, "pentest_id": pentest["id"],
@@ -435,6 +530,8 @@ def build_summary(pentest: dict) -> str:
     lines.append("Working dir: " + (str(pentest.get("working_dir") or "") or "(none)"))
     scope = (pentest.get("scope") or "").strip()
     lines.append("Scope: " + ((scope[:300] + ("…" if len(scope) > 300 else "")) if scope else "(none)"))
+    tlines = target_exec_lines(pentest)
+    lines.append("Managed target (runs on this host): " + (" · ".join(tlines) if tlines else "(none)"))
     lines.append(f"Autonomy: {pentest.get('autonomy') or 'supervised'} · sandbox: {pentest.get('sandbox') or 'off'}"
                  + (" · auto-approve risky: ON" if pentest.get("auto_approve_risky") else ""))
     if pentest.get("orchestrator_mode"):
@@ -513,11 +610,11 @@ async def run(tool: str, args: dict, *, pentest_id: str | None, session_id: str,
     if tool == "get_setup":
         return await _get_setup(pentest)
     if tool == "update_setup":
-        return await _update_setup(pentest, a, session_id=session_id, publish=publish)
+        return await _update_setup(pentest, a, session_id=session_id, publish=publish, ask=ask)
     if tool == "run_preflight":
         return await _run_preflight(pentest, a, ask=ask)
     if tool == "apply_fix":
-        return await _apply_fix(pentest, a, session_id=session_id, publish=publish)
+        return await _apply_fix(pentest, a, session_id=session_id, publish=publish, ask=ask)
     if tool == "confirm_authorization":
         ok = await _confirm_authorization(pentest, session_id=session_id, ask=ask, publish=publish)
         return json.dumps({"ok": ok, "authorization_confirmed_at": pentest.get("authorization_confirmed_at"),
