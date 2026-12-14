@@ -129,11 +129,21 @@ def scope_escalation(hosts: list, pentest: dict | None) -> str | None:
 
 def _scope_parts(hosts: list, pentest: dict | None) -> list[tuple[int, str]]:
     """(priority, reason) pairs for `scope_escalation` — 1 = out of scope, 3 = port not determinable."""
-    if not pentest or not hosts:
+    if not hosts:
         return []
-    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope"))
-    if not sc.is_defined:
-        return []
+    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope")) if pentest else None
+    if sc is None or not sc.is_defined:
+        # Undefined scope: nothing says the operator meant THIS machine or a link-local (cloud metadata)
+        # address — ask before an agent touches one (self_guard; the backend itself is a hard deny upstream).
+        from . import self_guard
+
+        hits = []
+        for h in hosts:
+            host, port = (h.host, h.port) if isinstance(h, _scope.Endpoint) else (str(h), None)
+            r = self_guard.undefined_scope_reason(host, port, resolve=False)
+            if r:
+                hits.append(r)
+        return [(1, r) for r in dict.fromkeys(hits)][:3]
     v = _scope.check(sc, hosts, allow=SCOPE_TOOLING_ALLOW)
     parts: list[tuple[int, str]] = []
 
@@ -168,6 +178,42 @@ def _url_endpoint(url: str) -> Any:
     if not url:
         return None
     return _scope.endpoint_from_url(url if "://" in url else "https://" + url)
+
+
+_HOSTPORT_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+):(\d{1,5})(?!\d)")
+
+
+def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
+                     pentest_id: str | None = None, cwd: str | None = None) -> str | None:
+    """A reason to REFUSE a tool call outright (no operator prompt, no autonomy auto-approval), or None.
+
+    Today: any shell / web call whose destination is the sonata backend itself (self_guard), and file-tool
+    paths outside what the agent may touch (file_guard). Runs BEFORE `_escalation_reason` in every gate."""
+    from . import self_guard
+    from . import script_scan as _ss
+
+    if not isinstance(tool_input, dict):
+        return None
+    if tool_name == "Bash":
+        cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
+        if cmd:
+            scan = _ss.scan_command(cmd)
+            for ep in list(scan.endpoints) + list(scan.mentions):
+                r = self_guard.self_reason(ep.host, ep.port, resolve=False)
+                if r:
+                    return r
+            # plus any literal host:port the extractor skipped (a bare `localhost:8000`, `127.1:8000`, …)
+            for m in _HOSTPORT_RE.finditer(cmd):
+                r = self_guard.self_reason(m.group(1), int(m.group(2)), resolve=False)
+                if r:
+                    return r
+        return None
+    if tool_name in _WEB_TOOLS:
+        ep = _url_endpoint(str(tool_input.get("url") or "").strip())
+        if ep is not None:
+            return self_guard.self_reason(ep.host, ep.port)
+        return None
+    return None
 
 
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
@@ -998,6 +1044,10 @@ def build_options(
             return _ALLOW
         # The SDK's Bash tool runs in this host's resolved shell (Git Bash on Windows) — classify with it.
         _shell = _operator_shell.shell_kind() if tool_name == "Bash" else None
+        hard = hard_deny_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd)
+        if hard:  # never asked, never auto-approved (not even in _AUTO_APPROVE sessions)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": f"REFUSED: {hard}"}}
         reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id,
                                     shell=_operator_shell.classify_shell_arg(_shell) if _shell else None)
         if not reason or session_id in _AUTO_APPROVE:

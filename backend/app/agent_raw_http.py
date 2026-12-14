@@ -211,7 +211,7 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
                 return f"DENIED by operator: {decision.get('message') or 'denied'}"
             widen = True
     # Like http_request: only an APPROVAL of this request widens scope, and only for this host AND port.
-    if widen and ep is not None and ep.port is not None and sc.is_defined and not sc.evaluate(ep).ok:
+    if widen and ep is not None and ep.port is not None and (not sc.is_defined or not sc.evaluate(ep).ok):
         sc = sc.widen(ep.host, ep.port)
 
     rt = a.get("read_timeout")

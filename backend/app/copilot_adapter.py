@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from copilot import CopilotClient, ToolResult, define_tool
 from copilot.session import PermissionDecisionApproveOnce
 
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note
+from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note, hard_deny_reason
 from . import board as _board
 from . import loot as _loot
 from . import confinement as _conf
@@ -643,6 +643,10 @@ class CopilotAgent:
         cmd = getattr(request, "full_command_text", "") or ""
         # PermissionRequestUrl carries `.url` (copilot/generated/session_events.py) — scope-checked like WebFetch.
         url = str(getattr(request, "url", "") or "") if str(getattr(request, "kind", "")) == "url" else ""
+        hard = (hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id) if cmd
+                else hard_deny_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id) if url else None)
+        if hard:  # never asked, never auto-approved
+            return _deny(f"REFUSED: {hard}")
         if cmd:
             tool = "Bash"
             reason, inp = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id), {"command": cmd}

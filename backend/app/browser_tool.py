@@ -175,6 +175,13 @@ def _approved(url: str, host: str, approved: set[str] | frozenset[str]) -> bool:
     return bool(approved) and (host in approved or approval_key(url) in approved)
 
 
+def _port_of(parts) -> int | None:
+    try:
+        return parts.port or (443 if parts.scheme.lower() in ("https", "wss") else 80)
+    except ValueError:
+        return None
+
+
 def request_allowed(url: str, sc: Any, approved: set[str] | frozenset[str] = frozenset()) -> bool:
     """May the PAGE fetch this URL? Non-network schemes (data:, blob:, about:) yes; undefined scope → yes; else
     the host AND port must be in scope or operator-approved for this session."""
@@ -189,10 +196,15 @@ def request_allowed(url: str, sc: Any, approved: set[str] | frozenset[str] = fro
         return True
     if not host:
         return True
+    from . import self_guard  # lazy
+
+    port = _port_of(parts)
+    if self_guard.self_reason(host, port):
+        return False  # the sonata backend itself: never, approved or not
     if _approved(url, host, approved):
         return True
     if sc is None or not sc.is_defined:
-        return True
+        return self_guard.undefined_scope_reason(host, port, resolve=False) is None
     ep = _scope.endpoint_from_url(url)
     return ep is not None and sc.evaluate(ep).ok
 
@@ -206,7 +218,14 @@ def nav_escalation(url: str, pentest: dict | None, approved: set[str] | frozense
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
         return "malformed url"
-    if not host or _approved(url, host, approved):
+    if not host:
+        return None
+    from . import self_guard  # lazy
+
+    hard = self_guard.self_reason(host, _port_of(urlsplit(url)))
+    if hard:
+        return hard
+    if _approved(url, host, approved):
         return None
     ep = _scope.endpoint_from_url(url)
     if ep is None:
@@ -516,6 +535,15 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str, 
         return bs
     async with bs.lock:
         if action == "goto":
+            from . import self_guard  # lazy
+
+            try:
+                _u = urlsplit(p["url"])
+                hard = self_guard.self_reason(_u.hostname, _port_of(_u))
+            except ValueError:
+                hard = None
+            if hard:
+                return f"REFUSED: {hard}."
             reason = nav_escalation(p["url"], pentest, bs.approved)
             if reason and session_id not in _AUTO_APPROVE:
                 if approve is None:

@@ -132,6 +132,13 @@ def _scope_refusal(scope: Scope | None, host: str, port: int, tls: bool) -> str 
         return "no host given"
     if not (0 < port < 65536):
         return f"invalid port {port!r}"
+    from . import self_guard  # lazy
+
+    hard = self_guard.self_reason(host, port) or (
+        self_guard.undefined_scope_reason(host, port, resolve=False) if scope is not None and not scope.is_defined
+        else None)
+    if hard:
+        return f"{hard} - nothing was sent"
     if scope is not None and scope.is_defined:
         ep = endpoint_from_url(f"{'https' if tls else 'http'}://{host}:{port}")
         if ep is None or ep.port is None:

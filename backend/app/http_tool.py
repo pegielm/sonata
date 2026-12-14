@@ -157,8 +157,24 @@ def _scope_refusal(scope: Scope | None, url: str) -> str | None:
         host = None
     if not host:
         return "URL has no host"
+    from . import self_guard  # lazy
+
+    ep0 = endpoint_from_url(url)
+    port0 = ep0.port if ep0 is not None else None
+    if port0 is None:
+        try:
+            port0 = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        except ValueError:
+            port0 = None
+    hard = self_guard.self_reason(host, port0)
+    if hard:
+        return f"{hard} - nothing was sent"
+    if scope is not None and not scope.is_defined:  # None = the caller opted out of scope checks
+        r = self_guard.undefined_scope_reason(host, port0, resolve=False)
+        if r:
+            return f"{r} - nothing was sent"
     if scope is not None and scope.is_defined:
-        ep = endpoint_from_url(url)  # host + port (the scheme default when the URL has none)
+        ep = ep0  # host + port (the scheme default when the URL has none)
         if ep is None or ep.port is None:
             return f"could not determine the host/port of {url!r} for the scope check — nothing was sent"
         v = scope.evaluate(ep)

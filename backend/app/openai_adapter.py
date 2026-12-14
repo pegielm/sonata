@@ -36,7 +36,7 @@ from openai import AsyncOpenAI
 
 from . import tool_output as _to
 from . import workspace_tools as _wt
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason
+from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _pentest_doc, hard_deny_reason
 from . import agent_http
 from . import agent_target
 from . import agent_extra as _agent_extra  # browser + propose_lesson tools (shared registration)
@@ -107,6 +107,49 @@ def scrub_env(env: dict[str, str] | None = None) -> dict[str, str]:
     src = dict(os.environ if env is None else env)
     return {k: v for k, v in src.items()
             if not any(fnmatch.fnmatchcase(k.upper(), p) for p in SCRUB_ENV_PATTERNS)}
+
+
+_WEB_FETCH_MAX_HOPS = 5
+_WEB_FETCH_UA = "sonata/0.1.0 (authorized testing)"
+
+
+async def fetch_checked(url: str, pentest: dict | None, *, approved_first: bool = False,
+                        transport: Any = None) -> tuple[Any, str | None]:
+    """The own-loop `web_fetch` GET with redirects followed BY HAND: every hop is checked before it is sent
+    (the backend itself is always refused; an undefined scope refuses loopback / link-local; a defined scope
+    must cover each redirect target). ``approved_first``: the operator approved the FIRST URL (out of scope),
+    so only the hard self check applies to it. Returns (response, None) or (None, error text)."""
+    from . import http_tool as _ht
+    from . import scope as _scope
+    from . import self_guard as _sg
+    from urllib.parse import urljoin, urlsplit
+
+    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope")) if pentest else None
+    cur = url
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=20, transport=transport) as cl:
+            for hop in range(_WEB_FETCH_MAX_HOPS + 1):
+                if hop == 0 and approved_first:
+                    try:
+                        u = urlsplit(cur)
+                        port = u.port or (443 if u.scheme == "https" else 80)
+                    except ValueError:
+                        return None, f"ERROR: malformed url {cur!r}"
+                    refusal = _sg.self_reason(u.hostname, port)
+                else:
+                    refusal = _ht._scope_refusal(sc, cur)
+                if refusal:
+                    what = "redirect to " if hop else ""
+                    return None, f"REFUSED: {what}{cur}: {refusal}"
+                r = await cl.get(cur, headers={"User-Agent": _WEB_FETCH_UA})
+                loc = r.headers.get("location")
+                if r.status_code in (301, 302, 303, 307, 308) and loc:
+                    cur = urljoin(cur, loc)
+                    continue
+                return r, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"ERROR: web_fetch failed: {type(exc).__name__}: {exc}"
+    return None, f"ERROR: web_fetch stopped after {_WEB_FETCH_MAX_HOPS} redirects (last: {cur})"
 
 
 def _exc_text(exc: BaseException) -> str:
@@ -1606,16 +1649,17 @@ class OpenAIAgent:
                 return "ERROR: empty url"
             if not url.startswith(("http://", "https://")):
                 url = "https://" + url
+            hard = hard_deny_reason("web_fetch", {"url": url}, pentest_id=self.pentest_id)
+            if hard:
+                return f"REFUSED: {hard}"
             reason = _escalation_reason("web_fetch", {"url": url}, pentest_id=self.pentest_id)  # scope only
             if reason and self.session_id not in _AUTO_APPROVE:
                 decision = await self._approval("web_fetch", {"url": url}, reason)
                 if not decision.get("allow"):
                     return f"DENIED by operator: {decision.get('message') or 'denied'}"
-            try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=20) as cl:
-                    r = await cl.get(url, headers={"User-Agent": "sonata/0.1.0 (authorized testing)"})
-            except Exception as exc:  # noqa: BLE001
-                return f"ERROR: web_fetch failed: {type(exc).__name__}: {exc}"
+            r, err = await fetch_checked(url, _pentest_doc(None, self.pentest_id), approved_first=bool(reason))
+            if err:
+                return err
             body = r.text
             if "html" in r.headers.get("content-type", "").lower():
                 body = _html_to_text(body)
@@ -1643,6 +1687,9 @@ class OpenAIAgent:
             # The shared gate: command_policy (routed to the classifier for the shell it will ACTUALLY run in —
             # bash/wsl/git-bash → POSIX, cmd → classify_cmd, powershell → classify_powershell) + legacy
             # patterns + engagement-scope check (claude_adapter).
+            hard = hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd)
+            if hard:  # never asked, never auto-approved
+                return f"REFUSED: {hard}"
             reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
                                         shell=_operator_shell.classify_shell_arg(shell_kind))
             if reason and self.session_id not in _AUTO_APPROVE:

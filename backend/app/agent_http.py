@@ -136,7 +136,7 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
         # the operator approved THIS host AND port: widen scope for that endpoint only (redirect hops — even to
         # another port of the same host — are still checked)
         ep = _scope.endpoint_from_url(url)
-        if ep is not None and ep.port is not None and sc.is_defined and not sc.evaluate(ep).ok:
+        if ep is not None and ep.port is not None and (not sc.is_defined or not sc.evaluate(ep).ok):
             sc = sc.widen(ep.host, ep.port)
     async with _pacing.paced(pentest, url) as pace:  # the pentest's noise profile (no-op when off)
         res = await http_tool.http_request(method=method, url=url, headers=_headers(a.get("headers")), body=body,
