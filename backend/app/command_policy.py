@@ -80,6 +80,9 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"pipes (?:downloaded )?content straight into|download cradle|invoke-expression of downloaded",
      "remote-exec-pipe-to-shell"),
     (r"runs a (?:file|script) this command downloaded", "remote-exec-downloaded-file"),
+    (r"pipes content into (?:a shell|an interpreter)", "remote-exec-pipe-to-interpreter"),
+    (r"awk program runs shell commands", "exec-awk-system"),
+    (r"for /f runs each line", "dyn-cmd-for-exec"),
     (r"mshta|regsvr32|rundll32|msiexec|proxy execution", "remote-exec-lolbin"),
     # --- network ----------------------------------------------------------------------------------
     (r"/dev/tcp.*shell|reverse shell over /dev/tcp", "net-dev-tcp-shell"),
@@ -87,6 +90,9 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"/dev/tcp.*(?:host|destination) (?:is|cannot)", "net-dev-tcp-dynamic"),
     (r"/dev/tcp|/dev/udp", "net-dev-tcp"),
     (r"shell over the network", "net-shell-bind"),
+    (r"hides the real destination", "net-curl-hidden-destination"),
+    (r"relays to a service on this machine", "net-local-relay"),
+    (r"xargs feeds destinations", "net-xargs-dynamic-destination"),
     # --- destructive ------------------------------------------------------------------------------
     (r"no-preserve-root", "destructive-rm-no-preserve-root"),
     (r"delete targeting a system", "destructive-delete-system-path"),
@@ -133,6 +139,11 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"security-control change", "priv-security-control"),
     (r"account|group membership", "priv-account-change"),
     # --- persistence ------------------------------------------------------------------------------
+    (r"into an autostart / startup folder", "persist-startup-folder"),
+    (r"into a shell start-up file", "persist-shell-rc"),
+    (r"authorized_keys", "persist-authorized-keys"),
+    (r"powershell profile", "persist-ps-profile"),
+    (r"git config --global", "persist-git-config-global"),
     (r"wmi event subscription", "persist-wmi-subscription"),
     (r"registry autorun", "persist-registry-autorun"),
     (r"startup|profile|credential path", "persist-startup-write"),
@@ -151,6 +162,9 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"network interface", "system-iface-down"),
     (r"system path", "system-path-write"),
     # --- operator credential stores ----------------------------------------------------------------
+    (r"agent cli credential store", "cred-agent-cli-store"),
+    (r"ssh keys / config", "cred-ssh-keys"),
+    (r"sonata's own data", "cred-sonata-store"),
     (r"operator's machine|credential", "cred-store-access"),
 ))
 
@@ -171,6 +185,11 @@ NEVER_ALLOWLIST = frozenset({
     "destructive-inline-delete-outside", "destructive-shadow-copy-delete", "destructive-recycle-bin",
     "destructive-wsl-unregister",
     "persist-registry-autorun", "persist-wmi-subscription", "priv-security-control",
+    "dyn-cmd-for-exec",
+    # the operator's credential stores and host persistence (C2): never pre-approvable
+    "cred-agent-cli-store", "cred-ssh-keys", "cred-sonata-store",
+    "persist-startup-folder", "persist-shell-rc", "persist-authorized-keys", "persist-ps-profile",
+    "persist-git-config-global",
     "scope-out-of-scope",  # the destination dimension has its own toggle (auto_approve_out_of_scope)
 })
 
@@ -680,6 +699,9 @@ def _strip_wrappers(argv: list[str], acc: _Acc, ctx: dict) -> list[str] | None:
             if i < len(argv):
                 _classify_text(" ".join(argv[i:]), acc, ctx["depth"] + 1, "linux")
                 return None
+            if ctx.get("piped"):  # `… | wsl`: the default shell runs whatever it reads from stdin
+                acc.add("remote-exec", "pipes content into a shell (wsl runs whatever it reads from stdin)",
+                        "remote-exec-pipe-to-interpreter")
             return []  # bare `wsl`: an interactive shell, nothing to judge
         if base == "xargs":
             ctx["via_xargs"] = True
@@ -768,6 +790,49 @@ def _rule_git(args: list[str], acc: _Acc) -> None:
         acc.add("destructive", f"git {sub} (rewrites history)")
 
 
+_NET_TOOLS = {"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "telnet", "ftp", "nmap",
+              "masscan", "httpx", "ffuf", "gobuster", "nikto", "sqlmap", "hydra", "aria2c", "fetch", "http"}
+_LOOPBACK_ARG = re.compile(r"(?:^|[:=@/])(?:localhost|127(?:\.\d{1,3}){1,3}|0\.0\.0\.0|\[?::1\]?|0x7f\w*)"
+                           r"(?::\d+|$|[,/])", re.I)
+_AWK_EXEC = re.compile(r"\bsystem\s*\(|\|\s*getline|\bprint[^;}]*\|\s*[\"']|\|&", re.I)
+
+
+def _basename_of(path: str) -> str:
+    return re.split(r"[\\/]", path.strip("'\""))[-1].lower()
+
+
+def _downloaded(acc: _Acc, path: str) -> bool:
+    st = getattr(acc, "win", None)
+    return bool(st is not None and path and _basename_of(path) in {d.lower() for d in st.downloads})
+
+
+def _extra_argv_rules(raw0: str, prog: str, args: list[str], acc: _Acc, ctx: dict) -> None:
+    """Gaps closed on top of the per-program rules (all POSIX segments; cmd/PowerShell reuse _classify_argv)."""
+    if _downloaded(acc, raw0) and prog not in _FETCHERS:
+        acc.add("remote-exec", f"runs a file this command downloaded ({_basename_of(raw0)})",
+                "remote-exec-downloaded-file")
+    if prog == "curl":
+        if any(a.split("=", 1)[0].lower() in ("--resolve", "--connect-to", "--config") for a in args) or \
+                any(re.fullmatch(r"-[a-zA-Z]*K", a) for a in args):
+            acc.add("network-exfil", "curl option that hides the real destination (--resolve / --connect-to / "
+                    "-K config file) - the scope check cannot see where it connects", "net-curl-hidden-destination")
+    if prog in ("nc", "ncat", "netcat", "socat") and any(_LOOPBACK_ARG.search(a) for a in args):
+        acc.add("network-exfil", f"relays to a service on this machine ({prog} to a loopback address)",
+                "net-local-relay")
+    if prog in ("awk", "gawk", "mawk", "nawk") and any(_AWK_EXEC.search(a) for a in args):
+        acc.add("remote-exec", f"awk program runs shell commands ({prog}: system() / pipe)", "exec-awk-system")
+    if ctx.get("via_xargs") and prog in _NET_TOOLS:
+        acc.add("network-exfil", f"xargs feeds destinations from its input into {prog} (they cannot be "
+                "scope-checked)", "net-xargs-dynamic-destination")
+    if ctx.get("piped") and not ctx.get("piped_from_fetch") and prog in ("cmd", "powershell", "pwsh"):
+        low = [a.lower() for a in args]
+        reads_stdin = not low or low[-1:] == ["-"] or any(a in ("-command", "-c") and (k + 1 >= len(low) or
+                                                          low[k + 1] == "-") for k, a in enumerate(low))
+        if reads_stdin:
+            acc.add("remote-exec", f"pipes content into a shell ({prog} runs whatever it reads from stdin)",
+                    "remote-exec-pipe-to-interpreter")
+
+
 def _rule_shell(prog: str, args: list[str], acc: _Acc, ctx: dict) -> None:
     """bash -c '…' / cmd /c … / powershell -Command … — classify the inner command too."""
     depth, plat = ctx["depth"] + 1, ctx["platform"]
@@ -789,6 +854,12 @@ def _rule_shell(prog: str, args: list[str], acc: _Acc, ctx: dict) -> None:
         reads_stdin = not positional or "s" in _short_flags(args)
         if ctx.get("piped_from_fetch") and reads_stdin:
             acc.add("remote-exec", "downloads and pipes content straight into a shell (curl | sh)")
+        elif ctx.get("piped") and reads_stdin:
+            acc.add("remote-exec", f"pipes content into a shell ({prog} runs whatever it reads from stdin)",
+                    "remote-exec-pipe-to-interpreter")
+        if positional and _downloaded(acc, positional[0]):
+            acc.add("remote-exec", f"runs a script this command downloaded ({_basename_of(positional[0])})",
+                    "remote-exec-downloaded-file")
         if any("__SUBST__" in a for a in positional) and ctx.get("subst_fetch"):
             acc.add("remote-exec", "executes a downloaded script via process substitution")
         return
@@ -819,6 +890,7 @@ def _classify_argv(argv: list[str], acc: _Acc, ctx: dict) -> None:
     from . import windows_policy as _wp  # lazy: windows_policy imports this module
 
     _wp.native_hook(prog, args, acc, ctx)  # Windows LOLBins + download bookkeeping (all shells)
+    _extra_argv_rules(raw0, prog, args, acc, ctx)
 
     if prog in _DELETERS or prog in ("srm",):
         _rule_rm(prog, args, acc, ctx)
@@ -845,8 +917,16 @@ def _classify_argv(argv: list[str], acc: _Acc, ctx: dict) -> None:
                 break
         if code is not None:
             _classify_inline(prog, code, acc, ctx["depth"] + 1, plat)
+        positional = [a for a in args if not a.startswith("-") or a == "-"]
         if code is None and ctx.get("piped_from_fetch") and not [a for a in args if not a.startswith("-")]:
             acc.add("remote-exec", f"downloads and pipes content straight into {prog}")
+        elif code is None and ctx.get("piped") and (not positional or positional[0] == "-") \
+                and not any(a in ("-m", "-V", "--version", "-h", "--help") for a in args):
+            acc.add("remote-exec", f"pipes content into an interpreter ({prog} runs the code it reads from stdin)",
+                    "remote-exec-pipe-to-interpreter")
+        if code is None and positional and positional[0] != "-" and _downloaded(acc, positional[0]):
+            acc.add("remote-exec", f"runs a script this command downloaded ({_basename_of(positional[0])})",
+                    "remote-exec-downloaded-file")
     elif prog == "dd":
         for a in args:
             if a.lower().startswith("of="):
@@ -1150,6 +1230,22 @@ def _dev_tcp(command: str, acc: _Acc) -> None:
             return
 
 
+def _record_redirect_download(argv: list[str], acc: _Acc, depth: int, platform: str) -> None:
+    """`curl URL > x.sh` / `wget -qO- URL >> x`: the redirect target is a file this command downloaded (the
+    -o / -O forms are recorded by windows_policy.native_hook). Enables download bookkeeping for POSIX too."""
+    from . import windows_policy as _wp
+
+    st = _wp._state(acc)
+    eff = _strip_wrappers(list(argv), _Acc(), {"depth": depth, "platform": platform}) or []
+    if not eff or _base(eff[0]) not in _FETCHERS:
+        return
+    for k, a in enumerate(argv):
+        if re.fullmatch(r"\d?>>?", a) and k + 1 < len(argv):
+            st.downloads.add(_basename_of(argv[k + 1]))
+        elif re.fullmatch(r"\d?>>?\S+", a):
+            st.downloads.add(_basename_of(re.sub(r"^\d?>>?", "", a)))
+
+
 def _classify_text(command: str, acc: _Acc, depth: int, platform: str) -> None:
     if depth > _MAX_DEPTH:
         acc.add("unparseable", "command nesting too deep to inspect")
@@ -1200,6 +1296,7 @@ def _classify_text(command: str, acc: _Acc, depth: int, platform: str) -> None:
             acc.add("unparseable", f"command could not be parsed safely ({exc})")
             continue
         argv = _apply_env(argv, env)
+        _record_redirect_download(argv, acc, depth, platform)
         ctx = {
             "depth": depth,
             "platform": platform,
@@ -1230,6 +1327,69 @@ def host_shell() -> str:
     return _HOST_SHELL
 
 
+# ---- host-level rules over the raw command text (every shell): the operator's credential stores and
+# persistence on the operator's machine. Text-level on purpose: the same paths matter whether bash, cmd,
+# PowerShell or inline python touches them.
+_B = r"(?:^|[\s'\"=~/\\(:])"  # a path component boundary
+_CRED_AGENT_CLI = re.compile(_B + r"\.(?:claude|codex|copilot)(?:[\\/]|\.json\b|['\"\s;&|)]|$)", re.I)
+_CRED_SSH = re.compile(_B + r"\.ssh(?:[\\/]|['\"\s;&|)]|$)", re.I)
+_CRED_SONATA = re.compile(r"\bsecret\.key\b|" + _B + r"\.sonata[\\/](?!pentests(?:[\\/]|$))", re.I)
+_PERSIST_TARGETS = (
+    (r"start menu[\\/]+programs[\\/]+startup|shell:(?:common )?startup|\.config[\\/]+autostart|"
+     r"library[\\/]+launchagents", "persistence", "writes into an autostart / startup folder",
+     "persist-startup-folder"),
+    (r"\.(?:bashrc|bash_profile|bash_login|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc)\b|"
+     r"(?<![\w.])\.profile\b|config\.fish\b", "persistence", "writes into a shell start-up file",
+     "persist-shell-rc"),
+    (r"authorized_keys2?\b", "persistence", "writes an SSH authorized_keys file", "persist-authorized-keys"),
+    (r"(?:windows)?powershell[\\/]+\S*profile\.ps1|\$profile\b", "persistence",
+     "writes a PowerShell profile", "persist-ps-profile"),
+)
+# a write verb whose (last) operand / target is on the same simple command
+_WRITE_VERB = (r"(?:>>?|\btee\b(?:\s+-a)?|\b(?:cp|mv|install|ln|copy|xcopy|robocopy|move|copy-item|move-item|cpi|"
+               r"mi|set-content|add-content|out-file|sc|ac|new-item)\b[^;&|\n]*?|"
+               r"\[(?:system\.)?io\.file\]::(?:write|append)\w*\s*\([^)]*?|"
+               r"\bopen\s*\([^)]*?)")
+_GIT_CONFIG_GLOBAL = re.compile(r"\bgit(?:\.exe)?\s+(?:-c\s+\S+\s+)*config\b(?=[^;&|\n]*--(?:global|system)\b)"
+                                r"(?![^;&|\n]*(?:--get\b|--get-all\b|--get-regexp\b|--list\b|\s-l\b))", re.I)
+_CMD_FOR_EXEC = re.compile(r"\bfor\s+/f\b[^\n]*?\bin\s*\(\s*['`\"][^)]*\)\s*do\s+@?\s*%%?~?[a-z]\b", re.I)
+
+
+def _data_dir_rx() -> re.Pattern | None:
+    """The sonata data directory as it appears in a command (either slash style), minus its pentests/ tree."""
+    try:
+        from . import db as _db
+
+        d = str(_db.default_db_path().resolve().parent)
+    except Exception:  # noqa: BLE001
+        return None
+    parts = [re.escape(p) for p in re.split(r"[\\/]+", d) if p]
+    if len(parts) < 2:
+        return None
+    return re.compile(r"[\\/]+".join(parts) + r"(?![\\/]+pentests\b)(?:[\\/]|['\"\s;&|]|$)", re.I)
+
+
+def _host_rules(command: str, acc: _Acc) -> None:
+    text = command.replace("\\\\", "\\")
+    if _CRED_AGENT_CLI.search(text):
+        acc.add("credential-access", "touches an agent CLI credential store (~/.claude, ~/.codex, ~/.copilot) "
+                "on the operator's machine", "cred-agent-cli-store")
+    if _CRED_SSH.search(text):
+        acc.add("credential-access", "touches the operator's SSH keys / config (~/.ssh)", "cred-ssh-keys")
+    dd = _data_dir_rx()
+    if _CRED_SONATA.search(text) or (dd is not None and dd.search(text)):
+        acc.add("credential-access", "touches sonata's own data (database / secret key)", "cred-sonata-store")
+    for pat, cat, why, rid in _PERSIST_TARGETS:
+        if re.search(_WRITE_VERB + r"\s*['\"]?[^;&|\n]*?(?:" + pat + ")", text, re.I):
+            acc.add(cat, why, rid)
+    if _GIT_CONFIG_GLOBAL.search(text):
+        acc.add("persistence", "changes git config --global / --system (hooks, ssh command, aliases run code)",
+                "persist-git-config-global")
+    if _CMD_FOR_EXEC.search(text):
+        acc.add("unparseable", "cmd for /f runs each line of a command's output as a command",
+                "dyn-cmd-for-exec")
+
+
 def _run(fn, command: object) -> Verdict:
     acc = _Acc()
     try:
@@ -1239,6 +1399,7 @@ def _run(fn, command: object) -> Verdict:
             acc.add("unparseable", "command contains NUL bytes")
         else:
             fn(command, acc)
+            _host_rules(command, acc)
     except Exception as exc:  # noqa: BLE001 — a classifier bug must fail closed, not open
         acc.add("unparseable", f"command classifier error ({type(exc).__name__}); review manually")
     return acc.verdict()

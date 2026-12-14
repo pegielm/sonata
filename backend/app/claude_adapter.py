@@ -181,7 +181,7 @@ def _url_endpoint(url: str) -> Any:
     return _scope.endpoint_from_url(url if "://" in url else "https://" + url)
 
 
-_HOSTPORT_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+):(\d{1,5})(?!\d)")
+_HOSTPORT_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+):(\d{1,5})(?![\d.])")
 
 
 def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
