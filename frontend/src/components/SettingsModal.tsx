@@ -19,7 +19,7 @@ import {
   type ThemeOverrides,
 } from "../theme";
 import type { AppSettings, McpServer, McpTestResult, PipelinePreset, Provider } from "../types";
-import { setDefaultShell, shellInfos, shellLabel, shellSelection, shellsPayload, toggleShell, type ShellSelection } from "../shells";
+import { AgentShells } from "./AgentShells";
 import { autoWindowLines, parseContextWindow, readContextWindow } from "../contextWindow";
 import { THINKING_OPTIONS, acceptsReasoning, effortLabel, effortLevels, thinkingFrom, thinkingValue, type Thinking } from "../reasoning";
 import {
@@ -185,71 +185,6 @@ function ModelList({ models }: { models?: string | null }) {
         </div>
       )}
     </div>
-  );
-}
-
-/** Which shells own-loop agents may run commands in, and which is the default. Saved at once. */
-function AgentShells({ settings }: { settings: AppSettings }) {
-  const infos = shellInfos(settings);
-  const selection = shellSelection(settings, infos);
-  const uid = useId();
-  const save = (next: ShellSelection) => void saveSettings({ agent_shells: shellsPayload(next) });
-  // In Auto the backend decides; it reports what that resolves to.
-  const resolved = Array.isArray(settings.enabled_shells) ? settings.enabled_shells : null;
-  const defaultKind = selection.auto ? settings.shell_default ?? null : selection.enabled[0] ?? null;
-  return (
-    <fieldset className="modal-option shells">
-      <legend className="shells-title">Agent shells</legend>
-      <p className="modal-help">
-        Agents choose a shell per command from the enabled ones; each is checked by its own safety rules; inside
-        the Docker sandbox only the container shell is used.
-      </p>
-      <label className="ts-check">
-        <input
-          type="checkbox"
-          checked={selection.auto}
-          onChange={(e) => save(e.target.checked ? { auto: true, enabled: [] } : { auto: false, enabled: infos.filter((i) => i.available).map((i) => i.kind) })}
-        />
-        Auto: use every shell that is available
-      </label>
-      <ul className="shells-list">
-        {infos.map((info) => {
-          const on = selection.auto ? (resolved ? resolved.includes(info.kind) : info.available) : selection.enabled.includes(info.kind);
-          const detail = info.available
-            ? [info.path, info.python ? `Python: ${info.python}` : "", info.workspacePathExample ? `Workspace: ${info.workspacePathExample}` : ""].filter(Boolean).join(" · ")
-            : info.reason ?? "Not available";
-          return (
-            <li key={info.kind} className={info.available ? undefined : "unavailable"}>
-              <label className="ts-check" title={detail || undefined}>
-                <input
-                  type="checkbox"
-                  checked={on}
-                  disabled={!info.available}
-                  onChange={(e) => save(toggleShell(selection, info.kind, e.target.checked, infos))}
-                />
-                {shellLabel(info.kind)}
-              </label>
-              <span className="shells-detail mono" title={detail || undefined}>{detail}</span>
-              <label className="shells-default" title="Used when the agent does not ask for a particular shell">
-                <input
-                  type="radio"
-                  name={`${uid}-default`}
-                  checked={defaultKind === info.kind}
-                  disabled={!info.available}
-                  onChange={() => save(setDefaultShell(selection, info.kind, infos))}
-                />
-                Default
-              </label>
-            </li>
-          );
-        })}
-      </ul>
-      {selection.auto && (
-        <p className="modal-help">
-          In Auto the backend picks the default shell{settings.shell_default ? ` (now ${shellLabel(settings.shell_default)})` : ""}.
-        </p>
-      )}
-    </fieldset>
   );
 }
 

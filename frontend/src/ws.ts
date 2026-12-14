@@ -1607,6 +1607,7 @@ import type {
   PentestUsage,
   RetestResult,
   SandboxStatus,
+  SandboxBackends,
 } from "./types";
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -1709,6 +1710,13 @@ export async function loadAutonomy(pentestId: string): Promise<AutonomyStatus | 
 export async function loadAutonomyLog(pentestId: string, limit = 50): Promise<AutonomyLogEntry[] | null> {
   const body = await getJson(pentestUrl(pentestId, `autonomy-log?limit=${limit}`));
   return Array.isArray(body) ? (body.filter(isObject) as AutonomyLogEntry[]) : null;
+}
+
+/** The isolation choices (Host / Docker) with availability + the backend's OS. null = endpoint unavailable. */
+export async function loadSandboxBackends(fresh = true, reprobe = false): Promise<SandboxBackends | null> {
+  const body = await getJson(`/api/sandbox/backends${reprobe ? "?refresh=true" : ""}`, fresh || reprobe);
+  if (!isObject(body) || !Array.isArray((body as { backends?: unknown }).backends)) return null;
+  return body as unknown as SandboxBackends;
 }
 
 /** Sandbox container + per-worker containment. null = endpoint unavailable. */

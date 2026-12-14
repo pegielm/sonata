@@ -323,7 +323,7 @@ export function SetupSummary({
 
       {group("isolation", "Isolation", ["sandbox", "sandbox_image", "sandbox_network", "sandbox_strict", "sandbox_readonly_root"], (
         <dl className="su-kvs">
-          <Row label="Sandbox" fields={["sandbox"]} highlighted={highlighted}>{pentest.sandbox === "docker" ? "Docker" : "Off"}</Row>
+          <Row label="Sandbox" fields={["sandbox"]} highlighted={highlighted}>{pentest.sandbox === "docker" ? "Docker" : "Host"}</Row>
           {pentest.sandbox === "docker" && (
             <>
               <Row label="Image" fields={["sandbox_image"]} highlighted={highlighted} mono>{pentest.sandbox_image || DEFAULT_SANDBOX_IMAGE}</Row>

@@ -784,6 +784,19 @@ export interface AutonomyLogEntry {
   false_positive_guard?: string | null; // for an approval: which rule cleared it (audit trail)
 }
 
+// ---- Isolation choices (GET /api/sandbox/backends) ----
+export interface SandboxBackend {
+  id: "off" | "docker";
+  label: string;
+  available: boolean;
+  reason: string;
+}
+export interface SandboxBackends {
+  host_os: string; // "windows" | "linux" | "macos" | …: on Windows the Host choice offers the agent shells (WSL)
+  container_cli?: string;
+  backends: SandboxBackend[];
+}
+
 // ---- Sandbox status (GET /api/pentests/{pid}/sandbox) ----
 export interface SandboxStatus {
   mode?: string | null;

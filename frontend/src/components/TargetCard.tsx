@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { Pentest, TargetState, TargetStatus } from "../types";
-import { loadTarget, restartTarget, startTarget, stopTarget, type PentestInput } from "../ws";
+import type { Pentest, SandboxBackends, TargetState, TargetStatus } from "../types";
+import { loadSandboxBackends, loadTarget, restartTarget, startTarget, stopTarget, type PentestInput } from "../ws";
+import { useConfig } from "../store";
+import { AgentShells } from "./AgentShells";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
 import { Icon } from "./icons";
 import { Badge, Button, IconButton, Segmented, type Tone } from "./ui/Primitives";
@@ -145,6 +147,30 @@ export function runtimeFormPayload(f: RuntimeForm): RuntimePayload {
 
 export type RuntimeGroup = "target" | "isolation";
 
+/** The isolation choices the backend offers (Host / Docker, each with availability). null while loading or when
+ *  the backend is too old to say; then both choices stay selectable and the backend's own checks decide. */
+export function useSandboxBackends(): SandboxBackends | null {
+  const [backends, setBackends] = useState<SandboxBackends | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadSandboxBackends().then((b) => {
+      if (live) setBackends(b);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return backends;
+}
+
+/** Label + availability of one isolation choice. */
+export function isolationOption(backends: SandboxBackends | null, id: "off" | "docker") {
+  const b = backends?.backends.find((x) => x.id === id);
+  const label = id === "off" ? "Host" : "Docker";
+  if (!b || b.available) return { value: id, label, disabled: false, title: undefined as string | undefined };
+  return { value: id, label, disabled: true, title: `Unavailable: ${b.reason || "not available on this machine"}` };
+}
+
 /** One collapsible settings group (`tg-group`). Shared with PentestPolicyFields. */
 export function Group({
   id,
@@ -234,7 +260,11 @@ export function RuntimeFields({
       ].filter(Boolean).join(" · ")
     : "Not configured";
   const isolationSummary =
-    form.sandbox === "docker" ? `Docker · ${form.image.trim() || DEFAULT_SANDBOX_IMAGE} · ${form.network} network` : "Off";
+    form.sandbox === "docker" ? `Docker · ${form.image.trim() || DEFAULT_SANDBOX_IMAGE} · ${form.network} network` : "Host";
+  const backends = useSandboxBackends();
+  const { settings } = useConfig();
+  const dockerOpt = isolationOption(backends, "docker");
+  const isWindows = backends?.host_os === "windows";
 
   return (
     <div className="tg-groups">
@@ -394,19 +424,20 @@ export function RuntimeFields({
           onToggle={() => setOpen((o) => ({ ...o, isolation: !o.isolation }))}
         >
           <div className="field">
-            <label>Sandbox</label>
+            <label>Run agents on</label>
             <div>
               <Segmented<"off" | "docker">
-                label="Sandbox"
+                label="Run agents on"
                 value={form.sandbox}
                 onChange={(sandbox) => onChange({ sandbox })}
-                options={[
-                  { value: "off", label: "Off" },
-                  { value: "docker", label: "Docker" },
-                ]}
+                options={[isolationOption(backends, "off"), dockerOpt]}
               />
             </div>
+            {dockerOpt.disabled && (
+              <span className="field-hint" role="note">Docker {dockerOpt.title?.replace(/^Unavailable/, "is unavailable")}</span>
+            )}
           </div>
+          {form.sandbox === "off" && isWindows && <AgentShells settings={settings} compact />}
           {form.sandbox === "docker" && (
             <div className="field-row">
               <div className="field">
@@ -441,12 +472,12 @@ export function RuntimeFields({
           )}
           {form.sandbox === "docker" && isolationExtra}
           <ul className="tg-help tg-help-list">
+            <li>Host runs agent commands directly on this machine, in the pentest workspace.</li>
             <li>
-              Docker mode runs agent shell commands for the OpenAI-compatible runtime, and the operator terminal, in
-              a container.
+              Docker runs agent shell commands, the operator terminal and (when the worker image provides them) the
+              Claude, Copilot, Codex and Cursor CLIs in one container per pentest, with only the workspace mounted.
             </li>
-            <li>Claude, Copilot, Codex and Cursor agents still run on the host.</li>
-            <li>If Docker is unavailable, commands are refused rather than run on the host.</li>
+            <li>Docker is the engine of the OS sonata runs on. If it is unavailable, commands are refused rather than run on the host.</li>
             <li>
               A managed target runs on the host and is reachable from the container at{" "}
               <code>host.docker.internal</code>.
