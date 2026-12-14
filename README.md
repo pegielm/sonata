@@ -282,6 +282,7 @@ command-line flags (`sonata --host H --port N`), not environment variables.
 | `SONATA_SANDBOX_CREDS` | unset | `none` disables every CLI credential-file mount into the container. |
 | `SONATA_SANDBOX_CREDS_<RUNTIME>` | per runtime | Comma-separated credential files (relative to your home directory) to mount for one runtime, or `none`. |
 | `SONATA_SANDBOX_NATIVE`, `SONATA_SANDBOX_NATIVE_<RUNTIME>` | on | `0` stops all CLI-based runtimes, or one of them, from running inside the container. |
+| `SONATA_CONTAINER_CLI` | `docker` | Container CLI to drive, for example `podman`. |
 
 **Tracing** (requires the `otel` extra)
 
@@ -821,11 +822,57 @@ Prefer a dedicated, spend-capped API key for agent runtimes.
 
 ### Sandbox
 
-By default (`sandbox: off`), agent commands run directly on the host, in the engagement workspace, as
-your user. Use a dedicated machine or virtual machine for engagements you do not fully trust.
+Each engagement chooses where its agents run commands: **Host** (`sandbox: off`, the default) or
+**Docker** (`sandbox: docker`). Pick it under **Isolation** when you create or edit an engagement. A
+choice that is unavailable on this machine is greyed out, with the reason. The setup agent can raise
+isolation on its own, but lowering it (Docker to Host, or giving a `none`-network sandbox network again)
+needs your explicit yes.
 
-The optional Docker sandbox (`sandbox: docker`, set per engagement) runs agent shell commands inside one
-long-lived container per engagement. With the `worker` image, the CLI-based runtimes run inside it too.
+| | Host | Docker |
+| --- | --- | --- |
+| Where commands run | your machine, in the workspace, as your user | one container per engagement |
+| Filesystem | everything your user can reach | only the workspace (at `/workspace`), plus read-only CLI credential files |
+| Windows programs (on a Windows host) | yes | no (Linux container) |
+| Network | your machine's network | `bridge` (default), `none` (no network) or `host` (Linux hosts only) |
+| Backend API | refused by the network tools and the API token | the same, and the container cannot reach a backend bound to `127.0.0.1` (Linux engine) |
+| Credentials | backend secrets scrubbed from the environment; a runtime gets only its own key | the same; only variables named in the runtime's spec cross into the container |
+| Privileges and limits | your user's | all capabilities dropped except `NET_RAW` / `NET_BIND_SERVICE`, `no-new-privileges`, memory and process limits |
+
+Both modes keep the same guards: the command policy and approvals, the scope checks, the refusal of the
+backend's own address (including, when it listens on `0.0.0.0`, every address of this machine, such as
+the `docker0` gateway a container sees), the scrubbed environment, and the workspace confinement of the
+file tools.
+
+**Host.** Commands run as your user. Use a dedicated machine or virtual machine for engagements you do not
+fully trust. On a Windows host, the Isolation group also shows the **Agent shells** setting (the same
+app-wide setting as in Settings). Choose WSL there to have agents run their commands in a Linux shell. WSL
+is a convenience, not isolation: the WSL distribution can reach your Windows drives under `/mnt` and
+start Windows programs.
+
+**Docker.** Agent shell commands and the operator terminal run inside one long-lived container per
+engagement. With the `worker` image, the CLI-based runtimes run inside it too. sonata always uses the
+Docker of the operating system it runs on:
+
+- sonata started on Windows uses Docker for Windows (Docker Desktop). A Docker engine installed only
+  inside a WSL distribution is not used.
+- sonata started on Linux, including inside WSL, uses that system's Docker engine.
+
+To use the Docker engine of a WSL distribution, start sonata inside that distribution:
+
+```bash
+# inside WSL, for a checkout on the Windows drive
+python3 -m venv ~/.venvs/sonata
+~/.venvs/sonata/bin/pip install -e "/mnt/c/<path>/sonata/backend"
+cd /mnt/c/<path>/sonata
+SONATA_VENV=~/.venvs/sonata SONATA_DATA_DIR=~/.sonata ./start.sh
+```
+
+Open the printed sign-in URL in your Windows browser. WSL forwards `localhost` to the distribution.
+Set `SONATA_DATA_DIR` so the WSL instance does not share the database of a Windows instance in the same
+checkout. Your user in WSL must be able to run `docker` (for example, be in the `docker` group).
+
+`SONATA_CONTAINER_CLI=podman` drives Podman instead of Docker; its CLI accepts the same flags.
+
 The container:
 
 - drops all capabilities except `NET_RAW` and `NET_BIND_SERVICE`
@@ -841,13 +888,26 @@ The Docker socket is never mounted. If Docker is unavailable, commands are refus
 host. `sandbox_network` selects `bridge` (default), `none` or `host`. With `sandbox_strict` on, sonata
 refuses workers that cannot be containerized.
 
+Limits:
+
+- On a Linux Docker engine, `host.docker.internal` is the `docker0` gateway. It does not reach a backend
+  bound to `127.0.0.1`. The Codex and Cursor runtimes reach sonata's tools through an HTTP bridge, so on
+  a Linux engine with the `bridge` network they are not containerized. They fall back to the host, or
+  are refused with `sandbox_strict`. Claude and Copilot need no bridge. Use `sandbox_network: host` if
+  you need Codex or Cursor in the container.
+- A managed target still runs on the host. From the container, reach it at
+  `host.docker.internal:<port>`, which requires the target to listen on an address the container can
+  reach.
+- The browser tool runs in the backend, so it is refused in sandbox mode.
+
 Build the images with `make sandbox-image` or `make worker-image`. The `tools` image contains pentest
 tools. The `worker` image adds Node and the Claude CLI. The install steps for the other vendor CLIs are
 left commented out in [docker/sandbox/Dockerfile](docker/sandbox/Dockerfile) because they are not
 verified.
 
-> The Docker sandbox is **experimental**. Unit tests cover it against a simulated Docker CLI, but it has
-> not been verified end to end with every runtime.
+> The Docker sandbox is **experimental**. Unit tests cover it against a simulated Docker CLI, and the
+> container lifecycle, workspace mount, kill path and backend refusal were checked against a real Linux
+> Docker engine. It has not been verified end to end with every runtime.
 
 ### Scope enforcement
 
