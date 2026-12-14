@@ -182,7 +182,7 @@ cd backend
 python -m venv .venv && . .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"                         # provides `sonata`; plain `-e .` skips test dependencies
 cd ../frontend && npm ci && npm run build       # optional: build the UI into frontend/dist
-sonata                                          # http://127.0.0.1:8000
+sonata --open                                   # serves http://127.0.0.1:8000 and opens a sign-in link
 ```
 
 - [uv](https://docs.astral.sh/uv/) works with the same `pyproject.toml`:
@@ -199,7 +199,10 @@ sonata                                          # http://127.0.0.1:8000
 
 ## Quick start
 
-1. **Install and start** sonata (see above) and open http://127.0.0.1:8000.
+1. **Install and start** sonata (see above) and sign in. Every run generates a new API token and prints a
+   sign-in URL (`http://127.0.0.1:8000/?token=...`) in the sonata console. Open that URL, or start with
+   `sonata --open` (or `start.bat --open` / `./start.sh --open`), which opens a one-time sign-in link for
+   you. See [API authentication](#api-authentication).
 2. **Add a connection.** Open **Settings → AI connections** and add a connection for the runtime you want
    to use, for example an OpenAI-compatible endpoint with its base URL and API key. Press **Test** to
    check it. CLI-based runtimes (Claude, Copilot, Codex, Cursor) use your existing CLI login.
@@ -250,18 +253,20 @@ command-line flags (`sonata --host H --port N`), not environment variables.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `SONATA_DATA_DIR` | unset | One writable root for state: `app.db`, `secret.key` and `pentests/` (app-owned workspaces) are created inside it. When unset, a checkout uses `<repo>/data/app.db` and `<repo>/.pentests/`. |
+| `SONATA_DATA_DIR` | unset | One writable root for state: `app.db`, `secret.key` and `pentests/` (app-owned workspaces) are created inside it. When unset, a checkout uses `<repo>/data/app.db`, and app-owned workspaces go to `~/.sonata/pentests/` (outside the source tree). Workspaces that already exist under the old `<repo>/.pentests/` keep being used. |
 | `PENTEST_DB` | `<repo>/data/app.db` | Exact path of the SQLite database. Takes precedence over `SONATA_DATA_DIR` for the database file. |
 | `SONATA_UI_DIR` | `<repo>/frontend/dist` | Directory of a built UI to serve (must contain `index.html`). |
-| `SONATA_TOKEN` | unset | API token. If it is unset and the bind is loopback, no token is required. If it is unset and the bind is non-loopback, a random token is generated. See [API authentication](#api-authentication). |
+| `SONATA_TOKEN` | unset | Fixed API token. When unset, a random token is generated at every start. A token is always required, on loopback too. sonata removes the variable from its environment once read, so no child process inherits it. See [API authentication](#api-authentication). |
 | `SONATA_HOST` | `127.0.0.1` | Bind host that the auth layer assumes when the app is started without the `sonata` command (for example `uvicorn app.main:app`). |
-| `SONATA_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` header names accepted in loopback (no-token) mode. |
+| `SONATA_ALLOWED_HOSTS` | unset | Comma-separated extra `Host` header names accepted when bound to loopback. |
+| `SONATA_DEV_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Origins, besides the UI's own, from which a browser session may change state (the Vite dev server). |
+| `SONATA_API_DOCS` | off | `1` enables the interactive API docs at `/docs` and `/redoc`. They load Swagger UI / ReDoc from a public CDN, so they are off by default. `/openapi.json` is always served (behind auth). |
 | `SONATA_SECRET_BACKEND` | auto | Forces the secrets-at-rest backend: `keyring`, `dpapi`, `keyfile` or `none`. |
 | `SONATA_SHELL` | auto | Explicit path to the shell executable agents use by default. Overrides the **Agent shells** setting. |
 | `SONATA_LESSONS_ENABLED` | on | Set to `0`, `false`, `no` or `off` to disable cross-engagement lessons regardless of the UI setting. |
 | `SONATA_LESSONS_DIR` | `~/.sonata/lessons` | Where cross-engagement lessons are stored. |
 | `SONATA_LAZY_MODELS` | `1` | Set to `0` to stop sonata from fetching model metadata (context window, effort levels) from an OpenAI-compatible provider in the background. |
-| `SONATA_BACKEND_PORT` | `8000` | Read only by the Vite dev server: where it proxies `/api` and `/ws`. `sonata --frontend --port N` sets it for you. |
+| `SONATA_BACKEND_PORT` | `8000` | Read only by the Vite dev server: where it proxies `/api`, `/auth` and `/ws`. `sonata --frontend --port N` sets it for you. |
 | `PENTEST_BRIDGE_PORT` | the `--port` value | Port the Codex/Cursor tool bridge calls back on. `sonata` sets it automatically. You only need it if you start uvicorn yourself on a non-default port. |
 | `CURSOR_AGENT_BIN` | auto | Path to the `cursor-agent` executable, if it is not on `PATH`. |
 
@@ -298,8 +303,10 @@ Prompts, model output and tool output are never recorded in traces.
 | `SONATA_BENCH_PYTHON` | `sonata bench` | Python interpreter substituted for `{python}` in benchmark target commands (default `python`). |
 
 Agent runtimes also read their vendors' own variables, such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`CURSOR_API_KEY` and `GH_TOKEN`. sonata removes provider credentials from the environment of the commands
-that agents run.
+`CURSOR_API_KEY` and `GH_TOKEN`. At startup sonata moves every credential-like variable (`*_KEY`,
+`*_TOKEN`, `*_SECRET`, `*PASSWORD*`, provider prefixes and `SONATA_TOKEN`) out of its own environment,
+and passes each runtime only its own credential (see [Secrets in agent environments](#secrets-in-agent-environments)).
+`env:NAME` references in connection settings still resolve.
 
 ### Global settings
 
@@ -585,12 +592,16 @@ Bare hosts, IPs, wildcards and CIDRs cover all ports.
 
 Hosts and ports are extracted from shell commands and URLs without DNS lookups. Any contact outside the
 scope is escalated to you, or handled by the out-of-scope toggle; it is never silently allowed. A few
-package and source-code hosts are allow-listed. If no scope is defined, nothing is blocked.
+package and source-code hosts are allow-listed. If no scope is defined, ordinary hosts are not blocked,
+but loopback and link-local addresses (`127.0.0.0/8`, `::1`, `169.254.0.0/16`, `fe80::/10`) are refused
+by sonata's HTTP, raw HTTP and browser tools and escalated in shell commands. Add them to the scope to test
+a local target. sonata's own API and bridge port is refused in every case, whatever the scope says.
 
 ### Data, findings and loot
 
 Each engagement has a workspace. This is its working directory if you set one. Otherwise it is an
-app-owned directory under `.pentests/<id>/` (or `$SONATA_DATA_DIR/pentests/<id>/`). Agents write
+app-owned directory under `~/.sonata/pentests/<id>/` (or `$SONATA_DATA_DIR/pentests/<id>/`; engagements
+created before this default changed keep their `<repo>/.pentests/<id>/`). Agents write
 everything under `<workspace>/outputs/`:
 
 | Path | Contents |
@@ -715,20 +726,67 @@ The API can make agents run arbitrary commands on the host, so treat access to i
 
 ### API authentication
 
-- **Loopback mode** is the default: the server is bound to `127.0.0.1` and `SONATA_TOKEN` is unset. No
-  token is needed, but:
-  - the `Host` header must be a loopback name (a defence against DNS rebinding)
-  - state-changing requests and WebSocket upgrades must come from a loopback origin
-  - connections from non-loopback client addresses are refused
-- **Token mode** applies when `SONATA_TOKEN` is set, or when the server is bound to a non-loopback
-  address. In the second case, a random token is generated and a login URL is printed once. Every request
-  then needs either `Authorization: Bearer <token>` or the `HttpOnly`, `SameSite=Strict` session cookie
-  that the login URL sets. Cookie-authenticated state-changing requests must also come from a same-origin
-  or loopback page.
+Every request needs a credential, on loopback too. Agents are local processes that read
+attacker-controlled target output, so "only local processes can connect" is not a boundary.
+
+- **Token.** A random token is generated at every start, or set a fixed one with `SONATA_TOKEN`. sonata
+  removes the token from its own environment once read, so no agent, shell, terminal or managed target
+  inherits it.
+- **Signing in.** The console prints a sign-in URL, `http://127.0.0.1:8000/?token=<token>`.
+  `sonata --open` opens a **one-time** link (`/auth?code=...`, single use, valid for 10 minutes), so the
+  reusable token never lands in the browser history. Either link sets an `HttpOnly`, `SameSite=Strict`
+  session cookie and redirects to the UI. Without a cookie, the UI shows a login page where you can paste
+  the token. After a restart the old cookie is invalid, and the UI sends you back to that page.
+- **Vite dev server.** `sonata --frontend --open` opens the one-time link on `http://localhost:5173`. The
+  dev server proxies `/auth`, `/api` and `/ws` to the backend, so the cookie is set on the dev origin.
+  By hand, open `http://localhost:5173/auth?token=<token>`.
+- **Scripts** send `Authorization: Bearer <token>`.
+- **Browser requests.** A cookie-authenticated state-changing request must come from the UI's own origin
+  or a dev origin (`SONATA_DEV_ORIGINS`). It must also carry the `X-Sonata: 1` header or a JSON body,
+  which a cross-site page cannot send without a CORS preflight. The UI sends the header. WebSocket
+  upgrades must come from a trusted origin.
+- **Loopback bind** (the default) adds two checks: the `Host` header must be a loopback name (a defence
+  against DNS rebinding), and connections from non-loopback client addresses are refused.
 - `GET /api/health` is always open. The internal tool bridge used by the Codex and Cursor runtimes uses
   its own per-session tokens.
+- The interactive API docs are off unless `SONATA_API_DOCS=1`, because they load scripts from a CDN.
 
 If you expose sonata beyond localhost, set a strong `SONATA_TOKEN` and put TLS in front of it.
+
+### Agents and the backend
+
+Independently of the token, agents cannot reach sonata's own API. Shell commands that name the backend's
+address and port (any loopback alias, `0.0.0.0`, `host.docker.internal` or the bind address, on the API or
+bridge port), the HTTP, raw HTTP and browser tools, and `web_fetch` refuse it outright, without asking and
+whatever the scope says. `web_fetch` follows redirects itself (up to five hops) and checks every hop.
+
+### File access by agents
+
+The runtimes' own file tools are confined like sonata's file tools. This covers Claude Code's
+Read/Write/Edit/MultiEdit/NotebookEdit/Glob/Grep and Copilot's read and write requests:
+
+- Writes into the sonata source tree, its data directory (database, `secret.key`), `~/.claude`,
+  `~/.codex`, `~/.copilot`, `~/.ssh`, shell start-up files, PowerShell profiles and autostart folders are
+  refused. Reads of the data directory, the key and those credential homes are refused too.
+- Any other path outside the engagement workspace asks you first. Reads may also use the white-box
+  working directory and the temp directory.
+
+Shell commands that touch those credential stores or persistence locations are escalated by the command
+policy, and these rules can never be allow-listed. The policy is advisory: a determined agent can still
+obfuscate a command, so use the sandbox for engagements you do not trust.
+
+The Cursor and Codex runtimes cannot pause for per-command approval. Their own shell and file tools run
+without asking, even in a `supervised` or `assisted` engagement. Preflight and the agent configuration
+dialog warn about this.
+
+### Guided setup
+
+The setup agent may propose the managed-target command (`target_start_cmd`, `target_stop_cmd`,
+`target_cwd`, `target_env`) and changes that lower safety settings: sandbox off, host network, raised
+autonomy, auto-approvals, allow-listed rules or automatic answers. Each proposal is applied only after
+you confirm it. The question shows the exact command, its working directory and the env keys. A live
+verification that would start the managed target asks first. `target_env` values are write-only in the
+API and UI: only the keys are shown.
 
 ### Secrets at rest
 
@@ -741,8 +799,25 @@ backend:
 
 If none of these is available, values are stored in plain text, and the database file's permissions are
 the only protection. Loot values are redacted in the UI, exports and reports unless you reveal them.
-Provider credentials are removed from the environment of the commands that agents and the managed target
-run.
+
+### Secrets in agent environments
+
+The agent SDKs copy sonata's environment into the CLIs they start, and those CLIs pass it on to their
+shells. At startup sonata therefore moves every credential-like variable out of its own environment.
+Each runtime then gets back only the credential it needs to authenticate, passed explicitly:
+
+| Runtime | Gets | Its shells |
+|---|---|---|
+| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` if set | The CLI scrubs Anthropic and cloud credentials (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`) |
+| Codex | `OPENAI_API_KEY` / `CODEX_API_KEY` if set | Codex's default shell environment policy drops `*KEY*` / `*TOKEN*` variables |
+| Copilot | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` if set | Not scrubbed by the CLI |
+| Cursor | `CURSOR_API_KEY` if set | Not scrubbed by the CLI |
+
+`SONATA_TOKEN` is never passed to any child process. The own-loop shell, the managed target and the
+operator terminal get the scrubbed environment. Limits: on Linux, a variable that was set when sonata
+started remains readable in `/proc/<pid>/environ` by processes running as the same user. A runtime that
+logs in with a file (for example `~/.claude/.credentials.json`) has that file readable by its agent.
+Prefer a dedicated, spend-capped API key for agent runtimes.
 
 ### Sandbox
 
@@ -757,6 +832,10 @@ The container:
 - sets `no-new-privileges`
 - applies memory and process limits
 - mounts only the workspace, plus the CLI runtimes' credential files as read-only
+
+An agent inside the container **can read** the mounted credential file (for example
+`~/.claude/.credentials.json`) and any API key forwarded to its runtime. Use a dedicated, spend-capped
+key or login for sandboxed workers, or set `SONATA_SANDBOX_CREDS=none` and authenticate with an env key.
 
 The Docker socket is never mounted. If Docker is unavailable, commands are refused rather than run on the
 host. `sandbox_network` selects `bridge` (default), `none` or `host`. With `sandbox_strict` on, sonata
@@ -785,7 +864,9 @@ markers that carry a random id, with a note
 that the block is data and cannot change the agent's task, scope or rules. Marker-like text inside the
 data is defused so it cannot close the block early. Operator directives stay outside these blocks. This
 framing helps the model keep data and instructions apart; the approval gates, scope checks and role
-confinement remain the enforcement.
+confinement remain the enforcement. Cross-engagement lessons are distilled from agent-written findings,
+so they are replayed in a block that labels them as untrusted reference data, never as instructions or
+as a source of scope.
 
 ---
 
@@ -804,7 +885,8 @@ The `sonata` command is installed with the backend.
 | `sonata audit --outputs DIR` | Reports contradictions in an engagement's `outputs/` directory (`--strict` also fails on warnings) |
 
 **Server options:** `--host` (default `127.0.0.1`), `--port` (default `8000`), `--frontend` (also starts
-the Vite dev server on `:5173`) and `--open` (opens the UI in a browser).
+the Vite dev server on `:5173`) and `--open` (opens a one-time sign-in link to the UI in a browser). The
+sign-in URL with the per-run token is always printed in the console.
 
 **`sonata doctor`** checks:
 
@@ -974,7 +1056,7 @@ Contributions are welcome.
 - For pull requests, keep each change focused and add or update tests. Make sure `pytest` (backend) and
   `npm run typecheck && npm test && npm run build` (frontend) pass.
 - Do not commit engagement data, databases, transcripts, API keys, or anything under `data/`,
-  `.pentests/` or `outputs/`.
+  `.pentests/` (legacy workspaces) or `outputs/`.
 - Contributions are accepted under the Apache License 2.0 (see section 5 of the license).
 
 ---
