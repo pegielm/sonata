@@ -99,8 +99,9 @@ def _take_env_token() -> str:
     return tok
 
 
-def configure(host: str | None = None, port: int | None = None) -> None:
-    """Decide the token for this process. `host` is the uvicorn bind host (cli passes args.host)."""
+def configure(host: str | None = None, port: int | None = None, *, announce: bool = True) -> None:
+    """Decide the token for this process. `host` is the uvicorn bind host (cli passes args.host). `announce`
+    prints the sign-in line (False: a process that serves no API, e.g. `sonata engage`)."""
     h = (host if host is not None else os.environ.get("SONATA_HOST") or "127.0.0.1").strip()
     env_tok = _take_env_token()
     _S.host, _S.port, _S.configured = h, port, True
@@ -111,7 +112,17 @@ def configure(host: str | None = None, port: int | None = None) -> None:
         _S.token, _S.generated = env_tok, False
     else:
         _S.token, _S.generated = secrets.token_urlsafe(32), True
-    _print_notice()
+    if announce:
+        _print_notice()
+    else:
+        _S.notice_printed = True  # no server → no sign-in URL (and no token in logs)
+
+
+def configure_quiet() -> None:
+    """For in-process runs with NO API server (headless `sonata engage`): decide the token without printing a
+    sign-in URL. A no-op when the token was already decided (never overrides an explicit configure())."""
+    if not _S.configured:
+        configure(announce=False)
 
 
 def startup() -> None:

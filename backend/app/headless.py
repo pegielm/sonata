@@ -754,9 +754,16 @@ def preflight_main(argv: list[str] | None = None) -> int:
     ap.add_argument("--provider", dest="provider_id")
     ap.add_argument("--flag-format", dest="flag_format")
     ap.add_argument("--autonomy", default=None, choices=list(_autonomy.LEVELS))
+    ap.add_argument("--sandbox", default="off", choices=["off", "docker"],
+                    help="where agents would run (docker: agent CLIs run in the sandbox image, not on the host)")
+    ap.add_argument("--sandbox-image", dest="sandbox_image")
+    ap.add_argument("--sandbox-network", dest="sandbox_network", default="bridge", choices=["bridge", "none", "host"])
+    ap.add_argument("--sandbox-strict", dest="sandbox_strict", action="store_true")
     ap.add_argument("--probe", action="store_true", help="contact each in-scope target once (consent implied)")
     ap.add_argument("--json", dest="as_json", action="store_true")
     args = ap.parse_args(argv)
+    from . import auth
+    auth.configure_quiet()  # no API server here: no sign-in URL / token on the console
 
     if args.pentest:
         from .db import db
@@ -776,7 +783,9 @@ def preflight_main(argv: list[str] | None = None) -> int:
             roster = []
         pentest = {"id": "preflight", "name": cfg.name, "mode": cfg.mode, "target_address": cfg.target,
                    "targets": cfg.targets, "working_dir": cfg.working_dir, "scope": cfg.scope,
-                   "flag_format": cfg.flag_format, "autonomy": cfg.autonomy, "agents": roster}
+                   "flag_format": cfg.flag_format, "autonomy": cfg.autonomy, "agents": roster,
+                   "sandbox": args.sandbox, "sandbox_image": args.sandbox_image,
+                   "sandbox_network": args.sandbox_network, "sandbox_strict": bool(args.sandbox_strict)}
     checks = asyncio.run(preflight.run(pentest, probe=args.probe))
     summary = preflight.summary(checks)
     if args.as_json:

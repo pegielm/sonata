@@ -22,6 +22,7 @@ A Check is a dict (see :func:`_check`): ``{id, level, area, title, detail, field
 from __future__ import annotations
 
 import ipaddress
+import os
 import shutil
 from typing import Any, Callable
 
@@ -512,6 +513,27 @@ def _flag_pattern_from_text(pentest: dict) -> str | None:
 # ==================================================================================================
 # RUNTIMES
 # ==================================================================================================
+def _default_sandbox_image() -> str:
+    from . import sandbox as _sandbox
+    return os.environ.get("SONATA_SANDBOX_IMAGE", "").strip() or _sandbox.DEFAULT_IMAGE
+
+
+def _sandboxed_cli(pentest: dict, runtime: str) -> str | None:
+    """The sandbox image this runtime's CLI runs in, when the pentest's Docker sandbox contains its workers;
+    None when the CLI runs on the host (sandbox off, or this worker is not containerizable and falls back to
+    the host, where its CLI IS required)."""
+    if (pentest.get("sandbox") or "off") != "docker":
+        return None
+    try:
+        from . import sandbox as _sandbox
+        plan = _sandbox.worker_plan(pentest, runtime, None)
+    except Exception:  # noqa: BLE001
+        return None
+    if not plan.containerized:
+        return None
+    return (pentest.get("sandbox_image") or "").strip() or _default_sandbox_image()
+
+
 def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None = None,
                    login: Callable[[str], str] | None = None,
                    providers: list[dict] | None = None,
@@ -547,6 +569,27 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
         if rt not in _CLI_RUNTIMES:
             out.append(_check("runtimes.unknown", "warn", "runtimes", "Unknown runtime",
                               f"A seat uses an unknown runtime {rt!r}.", field="agents"))
+            continue
+        in_box = _sandboxed_cli(pentest, rt)
+        if in_box is not None:
+            # Docker sandbox: this runtime's workers exec the agent CLI INSIDE the per-pentest container, so the
+            # HOST does not need it (requiring it was a false positive). The image must ship it instead.
+            any_ok = True
+            img = in_box
+            if img == _default_sandbox_image():
+                out.append(_check(f"runtimes.cli_image:{rt}", "warn", "runtimes",
+                                  f"{rt} CLI runs in the sandbox image",
+                                  f"The '{rt}' workers run inside the sandbox container, but the image is the "
+                                  f"default '{img}', which ships no agent CLI. Build the worker image "
+                                  "(`make worker-image` -> sonata-worker) and set the sandbox image to it.",
+                                  field="sandbox_image"))
+            else:
+                out.append(_check(f"runtimes.cli_in_sandbox:{rt}", "info", "runtimes",
+                                  f"{rt} CLI runs in the sandbox image",
+                                  f"The '{rt}' workers run inside the sandbox container (image '{img}'), so the "
+                                  f"host does not need the {rt} CLI. The image must provide it (sonata-worker "
+                                  "does); its login comes from the read-only credential mount or the runtime's "
+                                  "key variable.", field=None))
             continue
         state = login(rt)
         if state == "no-cli" or (state == "unknown" and not which(_cli_name(rt))):
