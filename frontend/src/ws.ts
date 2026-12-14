@@ -1622,9 +1622,28 @@ const REUSE_MS = 1500;
  *  delete can never be served from before it. */
 function api(input: string, init?: RequestInit): Promise<Response> {
   const mutation = !!init?.method && init.method.toUpperCase() !== "GET";
-  if (!mutation) return fetch(input, init);
+  if (!mutation) return fetch(input, init).then(checkAuth);
   invalidateGets();
-  return fetch(input, init).finally(invalidateGets);
+  return fetch(input, withCsrfHeader(init)).then(checkAuth).finally(invalidateGets);
+}
+
+/** The backend refuses a cookie-authenticated state change that lacks this header (a cross-site page cannot
+ *  send a custom header without a CORS preflight the backend never grants). */
+export function withCsrfHeader(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set("X-Sonata", "1");
+  return { ...init, headers };
+}
+
+let signingIn = false;
+/** A 401 from the API means the session cookie is missing or stale (the backend restarted with a new
+ *  token): send the browser to the sign-in page once. */
+function checkAuth(res: Response): Response {
+  if (res.status === 401 && !signingIn && typeof window !== "undefined" && window.location?.assign) {
+    signingIn = true;
+    window.location.assign("/auth");
+  }
+  return res;
 }
 /** Forget every shared GET answer (exported for tests). */
 export function invalidateGets() {
@@ -1639,7 +1658,7 @@ async function getJson(url: string, fresh = false): Promise<unknown | null> {
   const entry: { promise: Promise<unknown | null>; settledAt: number | null } = { promise: Promise.resolve(null), settledAt: null };
   entry.promise = (async () => {
     try {
-      const res = await fetch(url);
+      const res = checkAuth(await fetch(url));
       if (!res.ok) return null;
       return (await res.json()) as unknown;
     } catch {

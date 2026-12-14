@@ -63,7 +63,7 @@ if not defined SONATA_PID goto launch_failed
 echo sonata started in a new window (pid %SONATA_PID%).
 if "%DEV%"=="1" goto msg_dev
 if exist "%ROOT%frontend\dist\index.html" goto msg_ui
-echo   http://127.0.0.1:%PORT%/docs   API only - no frontend\dist; run install.bat or use --dev
+echo   http://127.0.0.1:%PORT%   API only - no frontend\dist; run install.bat or use --dev
 goto msg_done
 :msg_ui
 echo   http://127.0.0.1:%PORT%   API + built UI   (use --dev for hot reload)
@@ -71,7 +71,7 @@ goto msg_done
 :msg_dev
 echo   http://localhost:5173   Vite dev server (hot reload); backend on http://127.0.0.1:%PORT%
 :msg_done
-echo Stop it with stop.bat.
+echo Sign in with the URL printed in the sonata window (a per-run token). Stop it with stop.bat.
 goto end
 
 REM ---- helpers --------------------------------------------------------------------------------------

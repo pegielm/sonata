@@ -65,7 +65,7 @@ elif [ -f "$ROOT/frontend/dist/index.html" ]; then
 else
   echo "sonata: http://127.0.0.1:$PORT  (API only — no frontend/dist; run ./install.sh or use --dev)"
 fi
-echo "Ctrl-C stops it."
+echo "Sign in with the URL sonata prints below (a per-run token). Ctrl-C stops it."
 
 # One line, "PID PORT MODE" (same format as start.bat). `exec` keeps this shell's pid, so the file is
 # accurate and Ctrl-C reaches sonata directly (which also shuts down the Vite child it started).

@@ -85,7 +85,7 @@ echo.
 echo Done. Next steps:
 if "%UI_BUILT%"=="1" echo   start.bat                 run sonata (API + built UI)       http://127.0.0.1:8000
 if "%FRONTEND%"=="1" echo   start.bat --dev           backend + Vite hot reload         http://localhost:5173
-if "%FRONTEND%"=="0" echo   start.bat                 run the API only                  http://127.0.0.1:8000/docs
+if "%FRONTEND%"=="0" echo   start.bat                 run the API only                  http://127.0.0.1:8000
 echo   stop.bat                  stop it
 if defined EXTRAS echo   backend\.venv\Scripts\sonata.exe test     run the backend test suite
 echo   backend\.venv\Scripts\sonata.exe doctor   check runtimes, CLIs and configuration

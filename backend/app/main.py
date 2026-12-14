@@ -103,6 +103,9 @@ async def _lifespan(_app: FastAPI):
     """App lifespan (replaces the deprecated `@app.on_event` startup/shutdown pair). Order matters:
     startup restores state then starts the transcript writer; shutdown drains it. The two steps are
     plain module-level coroutines defined further down (resolved at call time, not import time)."""
+    from . import auth as _auth
+
+    _auth.startup()  # decide the API token now (prints the sign-in URL) — a no-op after cli's configure()
     await _restore_state()
     # Autonomy: the opt-in `auto_resume_on_restart` pass (a no-op by default; the watchdog itself starts
     # lazily, only when an assisted/autonomous pentest launches an agent).
@@ -135,11 +138,17 @@ async def _lifespan(_app: FastAPI):
                 log.exception("shutdown cleanup failed: %s", getattr(_cleanup, "__module__", _cleanup))
 
 
-app = FastAPI(title="sonata — pentest orchestration", lifespan=_lifespan)
+# Interactive API docs (/docs, /redoc) load their JS/CSS from a public CDN, so they are OFF unless the
+# operator opts in with SONATA_API_DOCS=1. /openapi.json (behind auth like every route) stays available.
+_API_DOCS = (os.environ.get("SONATA_API_DOCS") or "").strip().lower() in ("1", "true", "yes")
+app = FastAPI(title="sonata — pentest orchestration", lifespan=_lifespan,
+              docs_url="/docs" if _API_DOCS else None, redoc_url="/redoc" if _API_DOCS else None)
+
+from .auth import dev_origins as _auth_dev_origins  # noqa: E402
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=sorted(_auth_dev_origins()),
     allow_methods=["*"],
     allow_headers=["*"],
 )
