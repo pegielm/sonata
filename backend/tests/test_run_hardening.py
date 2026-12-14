@@ -29,9 +29,12 @@ def test_sandboxed_transport_passes_options_env(monkeypatch):
     from app import claude_sandbox
 
     t = claude_sandbox.SandboxedCLITransport.__new__(claude_sandbox.SandboxedCLITransport)
-    t._options = SimpleNamespace(env={"ENABLE_TOOL_SEARCH": "false", "X_NONE": None})
+    t._options = SimpleNamespace(env={"ENABLE_TOOL_SEARCH": "false", "X_NONE": None,
+                                      "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
     env = t._cli_env()
     assert env["ENABLE_TOOL_SEARCH"] == "false" and "X_NONE" not in env
+    # needs bubblewrap, which the hardened container cannot run: never forwarded into it
+    assert "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB" not in env
 
 
 def test_leaked_parameter_markup_is_split_back_into_fields():

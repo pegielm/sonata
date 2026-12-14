@@ -75,14 +75,19 @@ class SandboxedCLITransport(_Base):  # type: ignore[misc,valid-type]
 
     def _cli_env(self) -> dict[str, str]:
         """The environment the SDK starts the `docker exec` client with: os.environ (quarantined) + the runtime's
-        own credential + `options.env` (ENABLE_TOOL_SEARCH, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, a gateway URL…).
+        own credential + `options.env` (ENABLE_TOOL_SEARCH, a gateway URL…).
         Variables cross into the container BY NAME (sandbox.cli_env_names), so their names must be known here —
         with only os.environ, every `options.env` setting silently stayed outside the container."""
         import os
 
         from . import envguard
-        return {**os.environ, **envguard.runtime_auth("claude"),
-                **{k: str(v) for k, v in (getattr(self._options, "env", None) or {}).items() if v is not None}}
+        env = {**os.environ, **envguard.runtime_auth("claude"),
+               **{k: str(v) for k, v in (getattr(self._options, "env", None) or {}).items() if v is not None}}
+        # The CLI's own subprocess scrub needs bubblewrap, which cannot run in the hardened container (no
+        # capabilities, no user namespaces) and makes the CLI refuse to start. It is not needed there: the
+        # container only ever receives the scrubbed, by-name environment built above.
+        env.pop("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", None)
+        return env
 
     async def connect(self) -> None:
         import anyio
