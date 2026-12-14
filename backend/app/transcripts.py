@@ -239,13 +239,23 @@ async def _drain() -> None:
 def start() -> None:
     """Start the background writer (idempotent). Call once on FastAPI startup, where a loop is running."""
     global _task, _queue
-    if _task is None or _task.done():
+    loop = asyncio.get_running_loop()
+    # A writer left on ANOTHER loop (a closed TestClient portal loop: its task never reached `done`) is as good as
+    # none: flush() would wait forever on a queue nobody drains (a headless run hung after its last event).
+    if _task is None or _task.done() or _task.get_loop() is not loop:
         # An asyncio.Queue binds to the first loop that waits on it. If the app is started again on a NEW
-        # loop in the same process (several TestClient lifespans, an in-process restart), the old queue
-        # would kill the writer with "bound to a different event loop" — so a (re)start with nothing
-        # pending gets a fresh one.
-        if _queue.empty():
-            _queue = asyncio.Queue()
+        # loop in the same process (several TestClient lifespans, an in-process restart, `sonata bench`), the
+        # old queue would kill the writer with "bound to a different event loop" (and flush() then waited
+        # forever) — so every (re)start gets a fresh queue.
+        pending: list = []  # never written yet: carried over into the fresh queue
+        while not _queue.empty():
+            try:
+                pending.append(_queue.get_nowait())
+            except Exception:  # noqa: BLE001
+                break
+        _queue = asyncio.Queue()
+        for item in pending:
+            _queue.put_nowait(item)
         _task = asyncio.create_task(_drain())
 
 
