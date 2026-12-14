@@ -40,6 +40,7 @@ from . import resume_store
 from . import sandbox as _sandbox
 from . import skeptic as _skeptic
 from . import transcripts
+from . import validation_coverage as _vc
 from .claude_adapter import build_options
 from .copilot_adapter import CopilotAgent
 from .cursor_adapter import CursorAgent
@@ -762,6 +763,7 @@ async def launch_agent(
     # the wrong one. The client de-dups: a root it already added from the HTTP response is upgraded, not
     # duplicated. (`announce` is retained as a no-op flag for call-site readability.)
     _budget.on_launch(spawn_meta, pentest)  # accounting + effective (hierarchical) budget, before it starts
+    _vc.ensure_started()  # validation coverage: sweep findings nobody handed to a validator (no-op if supervised)
     await bus.publish({"kind": "spawned", **spawn_meta})
     await _autonomy.after_launch(pentest, session_id)  # the auto_approve_risky warning note (unattended only)
     # Docker sandbox: say where this worker's effects happen (in the container, or — when it cannot be
@@ -845,6 +847,9 @@ def make_spawn_callback(
         if not (role in ("reporter", "ctf-coordinator") and live_find_by_role(pid, role) is not None):
             refused = _budget.admission_error(PENTESTS.get(pid, pentest), role)
             if refused:
+                if role == "validator" and _vc.applies(PENTESTS.get(pid, pentest)):
+                    refused += (" Your reported findings are NOT lost: the platform hands every unvalidated "
+                                "finding to a validator automatically when a slot frees (validation coverage).")
                 return {"error": refused}
         # SKEPTIC routing (skeptic.py): one skeptic per batch; no validator for a skeptic-refuted finding.
         guard = _skeptic.spawn_guard(_outputs_dir(PENTESTS.get(pid, pentest)), role, args, spawn_counts)
@@ -874,6 +879,14 @@ def make_spawn_callback(
         # send it the new validated finding as a follow-up turn so it folds it into the report. Only spawn a
         # reporter if none is alive (the first handoff, or after the operator closed it).
         if role == "reporter":
+            # REPORTER ONCE, AFTER VALIDATION (validation_coverage.py): while the first reporter is deferred,
+            # further hand-offs only add their context to it.
+            p_rep = PENTESTS.get(pid, pentest)
+            if _vc.is_deferred(pid):
+                _vc.defer_reporter(p_rep, {}, (args.get("context") or "").strip(), parent_id)
+                return {"queued": True, "deferred": True, "role": "reporter", "message": (
+                    "The final reporter starts once validation of every finding has settled; your hand-off was "
+                    "added to it. Do NOT retry — finish your summary.")}
             rep = live_find_by_role(pid, "reporter")
             if rep is not None and _is_stopped(rep.session_id):
                 rep = None  # stopping: do not feed it (and do not resume it below — its handle is closed)
@@ -881,6 +894,7 @@ def make_spawn_callback(
             # each spawn one (the first may already have gone idle/exited when the second finishes). If a
             # reporter was launched earlier but is no longer live, RESUME it and feed it rather than spawning
             # a second — so the map + report stay single-reporter.
+            prior = None
             if rep is None:
                 prior = next((sid for sid, m in AGENT_META.items()
                               if m.get("pentest_id") == pid and m.get("role") == "reporter"), None)
@@ -905,6 +919,17 @@ def make_spawn_callback(
                                    "from_id": parent_id, "pentest_id": pid})
                 return {"id": rep.session_id, "name": "reporter", "role": "reporter",
                         "queued": True}
+            # The FIRST reporter of the pentest: if validation has not settled yet (validators working, or
+            # findings that can still be handed to one), defer it — it launches once, with every hand-off.
+            if rep is None and not prior and _vc.applies(p_rep) and not _vc.settled(p_rep, exclude=parent_id):
+                _vc.defer_reporter(p_rep, {
+                    "name": args.get("name"), "refs": args.get("refs"), "model": model, "runtime": runtime,
+                    "provider_id": provider_id, "mcp_ids": mcp_ids, "reasoning_effort": reasoning_effort,
+                    "parent_id": parent_id, "parent_refs": parent_refs, "depth": depth + 1,
+                }, (args.get("context") or "").strip(), parent_id)
+                return {"queued": True, "deferred": True, "role": "reporter", "message": (
+                    "Validation is still running on other findings, so the final reporter will start once it has "
+                    "settled (your hand-off is included). Do NOT retry — finish your summary.")}
         # ONE live CTF coordinator per run, kept alive to re-plan the swarm. A solver reporting back spawns
         # role="ctf-coordinator" → FEED the live coordinator a follow-up turn (don't spawn a duplicate), so
         # the loop continues: solver finishes → coordinator re-reads the board → dispatches the next wave.

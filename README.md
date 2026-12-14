@@ -404,6 +404,15 @@ researchers become active hunters. An optional `skeptic` stage can try to refute
 validation; by default each validator does that refutation itself first. Validators work in batches:
 one validator takes all findings of a surface instead of one agent per finding.
 
+When the pipeline advances on its own (auto-proceed, an assisted or autonomous engagement, orchestrator
+mode, and every `sonata engage` run), sonata also makes sure that **every reported finding reaches a
+validator**. When an agent goes idle, any finding that is still `open`, has had no validation attempt and is
+not covered by a running validator is handed to a validator, batched per surface. The same limits apply
+as to an agent's own spawn (budgets, `max_agents`, `max_validators_per_parent`,
+`max_validations_per_finding`); in orchestrator mode the batch becomes a spawn proposal. The first
+reporter waits until validation has settled (at most `reporter_defer_max_s`, default 900 s), so the report
+covers every finding rather than the first one validated.
+
 Agents cooperate through a **blackboard** of short insights: facts, dead ends, primitives, intents and
 "stuck" notes. In `ctf` mode the whole swarm shares one board. In `pentest` and `bugbounty` modes each
 attack surface has its own board. **Loot** (credentials, secrets, flags and internal-host facts) is shared
@@ -652,6 +661,13 @@ Budgets are optional and unlimited by default. The available limits are:
 
 Agents are told to wrap up when they reach 85 % of a budget. The Overview shows usage and an estimated
 cost.
+
+Token budgets meter **billable-equivalent** tokens: fresh input + cache writes + 0.1 × cache reads +
+output. Raw input totals count every cached prompt prefix again on each model call, so they are usually
+several times larger than what a budget meters (for example 8.8 M raw input tokens can be about 2.1 M
+budget tokens). `summary.json` of a headless run reports both: `tokens.total_in` (raw, cache reads
+included), `tokens.cache_read`, `tokens.cache_write`, `tokens.fresh_in` and `tokens.budget_equivalent`
+(the number `--token-budget` is checked against).
 
 **Target noise profile** (`noise_profile`: `off` (default), `quiet`, `balanced` or `aggressive`) paces the
 traffic sonata sends itself (`http_request`, `raw_http_request`, replays, and browser actions that send
@@ -990,7 +1006,11 @@ sonata engage --name demo --dir ./sample-target --target http://127.0.0.1:5000 \
 | `--force` | Launch even if preflight finds blocking errors |
 | `--keep-running`, `--keep-finished`, `--quiescence S` | Session handling at the end of the run and for finished stages (default quiescence 8 s) |
 
-It writes `report.md`, `findings.json`, `summary.json` and `transcript.jsonl`. Exit codes:
+It writes `report.md`, `findings.json`, `summary.json` and `transcript.jsonl`. Before it ends, every
+reported finding that can still get a validator gets one, and the reporter runs after validation has
+settled (`findings.unvalidated` in `summary.json` counts what was left over because of limits). With
+`--sandbox docker` the engagement's container is removed at the end, also after an error, unless
+`--keep-running` is set. A headless run serves no API, so it prints no sign-in URL. Exit codes:
 
 - `0`: completed
 - `2`: a finding at or above `--fail-on` was reported

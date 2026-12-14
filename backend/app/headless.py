@@ -88,8 +88,8 @@ class EngageConfig:
     instructions: str | None = None  # standing instructions (autonomy.py) — used to answer ask_user
     max_agents: int | None = None
     timeout_minutes: float | None = None
-    token_budget: int | None = None        # whole-pentest in+out token cap (budget.py `token_budget`)
-    agent_token_budget: int | None = None  # per-agent in+out token cap (budget.py `agent_token_budget`)
+    token_budget: int | None = None        # whole-pentest billable-equivalent token cap (budget.py `token_budget`)
+    agent_token_budget: int | None = None  # per-agent billable-equivalent token cap (budget.py)
     # Orchestrator mode (orchestrator.py): the overseer drives the engagement (queue + proposals). Off = the
     # unchanged pipeline. The decision timeout / token budget are optional tuning knobs.
     orchestrator_mode: bool = False
@@ -191,19 +191,73 @@ async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | Non
     allow = _autonomy.decide_permission(v, gp).action == "approve"
     broker.resolve(rid, {"allow": allow, "message": None if allow else "no operator present (--approve policy)"})
     verb = "APPROVED" if allow else "DENIED"
-    log(f"gate[{ev.get('session_id','?')[:6]}] {verb}: {ev.get('tool','?')} ({(ev.get('reason') or '')[:60]})")
+    log(f"gate[{ev.get('session_id','?')[:6]}] {verb}: {ev.get('tool','?')} ({_clip(ev.get('reason') or '', 240)})")
+
+
+def _clip(text: str, limit: int) -> str:
+    """One line of at most `limit` characters, cut at a word boundary (never mid-token, e.g. mid host:port)."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= limit:
+        return t
+    cut = t[:limit].rsplit(" ", 1)[0] if " " in t[:limit] else t[:limit]
+    return cut.rstrip(",;:") + " ..."
 
 
 async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
+    """Run one headless engagement. Whatever happens (completion, error, timeout, interrupt, an exception), the
+    per-pentest Docker sandbox container and any still-live session are cleaned up unless --keep-running."""
+    from . import auth
+    from . import validation_coverage as _vc
+
+    # There is no API server in a headless run: decide the process token WITHOUT the server's "Sign in:" line
+    # (it printed a port-less URL carrying the token into engage logs).
+    auth.configure_quiet()
+    start = time.monotonic()
+    log = _Logger(start, log_stream)
+    run: dict[str, Any] = {}
+    try:
+        return await _run_engagement(cfg, log, start, run)
+    finally:
+        pid = run.get("pid")
+        if pid:
+            _vc.reset(pid)
+            if not cfg.keep_running:
+                await _stop_sessions(pid)
+                await _remove_sandbox(pid, run.get("pentest"), log)
+
+
+async def _stop_sessions(pid: str) -> None:
+    try:
+        from .live_agents import stop_all_for
+        await stop_all_for(pid)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _remove_sandbox(pid: str, pentest: dict | None, log: "_Logger") -> None:
+    """Remove the per-pentest sandbox container (`sonata-<pid>`) this run created. No docker call when the run
+    never used the sandbox."""
+    from . import sandbox as _sandbox
+    if not _sandbox.enabled(pentest):
+        return
+    try:
+        removed = await asyncio.to_thread(_sandbox.stop_sync, pentest, pid)
+    except Exception as exc:  # noqa: BLE001
+        log(f"warning: could not remove the sandbox container {_sandbox.container_name(pid)}: {exc}")
+        return
+    if removed:
+        log(f"sandbox: removed container {_sandbox.container_name(pid)}")
+
+
+async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: dict) -> EngageResult:
     from . import budget as _budget
     from . import orchestration as orch
     from . import transcripts
+    from . import validation_coverage as _vc
     from .db import db
     from .knowledge import knowledge
     from .state import PENTESTS, _outputs_dir, bus
 
-    start = time.monotonic()
-    log = _Logger(start, log_stream)
     launch = _LAUNCH_OVERRIDE or orch.launch_agent
 
     if cfg.approve == "all":
@@ -228,6 +282,7 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
         "_headless": True, "autonomy": cfg.autonomy, "standing_instructions": cfg.instructions,
     }
     PENTESTS[pid] = pentest
+    run.update(pid=pid, pentest=pentest)
     try:
         db.put("pentests", pid, pentest)
     except Exception:
@@ -268,6 +323,10 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
 
     # 4. subscribe BEFORE launching so no early event is missed.
     q = bus.subscribe()
+    # Validation coverage (validation_coverage.py): every reported finding reaches a validator and the reporter
+    # runs once validation settled. Agents it starts go through THIS run's launcher.
+    _vc.register_launcher(pid, launch)
+    _vc.ensure_started()
 
     sessions: dict[str, dict] = {}       # sid -> {role, name, state}
     usage: dict[str, dict] = {}          # sid -> {in_tokens, out_tokens, context_tokens}
@@ -332,6 +391,13 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
             acts = _budget.REG.ingest({**ev, "pentest_id": ev.get("pentest_id") or pid})
             if acts:
                 await _budget.apply(acts)
+        if cfg.orchestrator_mode:
+            # Orchestrator mode: the server taps the bus in autonomy.on_event, which a headless run does not
+            # start — without this the orchestrator was never fed its queue (finish digests, proposals).
+            try:
+                await orch.orchestrator_on_event(ev)
+            except Exception:  # noqa: BLE001
+                pass
         if kind == "error":
             msg = str(ev.get("message") or "")
             errors.append(msg)
@@ -393,6 +459,19 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
                 break
             active = any(s.get("state") in ("running", "waiting_user") for s in sessions.values())
             if sessions and not active and (now - last_activity) >= cfg.quiescence_seconds:
+                # Not done while a reported finding can still be handed to a validator, or the reporter has
+                # not run after validation settled: settle first, and keep following the bus if it started work.
+                settled = await _vc.settle(pentest)
+                if settled["spawned"] or settled["reporter"]:
+                    n = sum(len(b.get("fids") or []) for b in settled["spawned"])
+                    log(f"validation coverage: {n} unvalidated finding(s) handed to "
+                        f"{len(settled['spawned'])} validator(s)" if settled["spawned"]
+                        else "validation settled - starting the final reporter")
+                    _work()
+                    continue
+                left = settled["waiting"] + settled["blocked"]
+                if left:
+                    log(f"warning: {left} finding(s) left without a validator (limits/budget) - see findings.json")
                 reason = "completed"
                 log("pipeline quiescent - finishing")
                 break
@@ -437,6 +516,7 @@ async def run_engagement(cfg: EngageConfig, *, log_stream=None) -> EngageResult:
     duration = time.monotonic() - start
     out_dir = _resolve_out_dir(cfg)
     summary = _build_summary(cfg, pentest, findings, flags, usage, sessions, errors, reason, duration)
+    summary["findings"]["unvalidated"] = len(_safe_list(lambda: _vc.unvalidated(pentest)))
     _write_outputs(out_dir, base, findings, data_rows, summary)
 
     result = EngageResult(
@@ -519,7 +599,17 @@ def _build_summary(cfg: EngageConfig, pentest: dict, findings: list[dict], flags
             "by_status": by_status,
         },
         "flags": flags,
-        "tokens": {"total_in": tok_in, "total_out": tok_out, "total": tok_in + tok_out},
+        # total_in = ALL prompt tokens, cache reads included (a cached prefix is re-counted on every call), so it
+        # is NOT what --token-budget meters: budget_equivalent is (fresh + cache writes + 0.1 x cache reads + out),
+        # the number the budget is enforced against (budget.py).
+        "tokens": {"total_in": tok_in, "total_out": tok_out, "total": tok_in + tok_out,
+                   "cache_read": (acct or {}).get("tokens", {}).get("cache_read", 0),
+                   "cache_write": (acct or {}).get("tokens", {}).get("cache_write", 0),
+                   "fresh_in": max(0, tok_in - (acct or {}).get("tokens", {}).get("cache_read", 0)
+                                   - (acct or {}).get("tokens", {}).get("cache_write", 0)),
+                   "budget_equivalent": (acct or {}).get("tokens", {}).get("budget_equivalent", tok_in + tok_out)},
+        "budget": {"token_budget": cfg.token_budget,
+                   "used_pct": ((acct or {}).get("budget") or {}).get("used_pct")},
         "cost_usd_estimate": (acct or {}).get("cost_usd"),
         "cost_complete": (acct or {}).get("cost_complete", False),
         "errors": errors,
@@ -654,7 +744,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-agents", dest="max_agents", type=int, help="per-pentest agent cap")
     ap.add_argument("--timeout", dest="timeout_minutes", type=float, help="overall timeout in minutes")
     ap.add_argument("--token-budget", dest="token_budget", type=int,
-                    help="whole-engagement token cap (in+out); at the cap spawning pauses and agents wrap up")
+                    help="whole-engagement token cap, metered as billable-equivalent tokens (fresh input + cache "
+                         "writes + 0.1 x cache reads + output); at 85%% agents wrap up, at the cap spawning stops")
     ap.add_argument("--orchestrator", dest="orchestrator_mode", action="store_true",
                     help="orchestrator mode: the overseer drives the engagement (queue + spawn proposals)")
     ap.add_argument("--orchestrator-timeout", dest="orchestrator_decision_timeout_s", type=float,
@@ -662,7 +753,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--orchestrator-token-budget", dest="orchestrator_token_budget", type=int,
                     help="separate token budget for the orchestrator seat (so coordination can't starve workers)")
     ap.add_argument("--agent-token-budget", dest="agent_token_budget", type=int,
-                    help="per-agent token cap (in+out); an agent over it is told to wrap up, then interrupted")
+                    help="per-agent token cap (billable-equivalent, as --token-budget); an agent over it is told "
+                         "to wrap up, then interrupted")
     ap.add_argument("--target-start-cmd", dest="target_start_cmd",
                     help="managed target: foreground start command (agents start it via target_status)")
     ap.add_argument("--target-health-url", dest="target_health_url", help="managed target: health URL")
