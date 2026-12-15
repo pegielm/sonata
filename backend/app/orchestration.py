@@ -967,6 +967,14 @@ def make_spawn_callback(
         if role == "validator":
             base = _outputs_dir(p_live)
             fids = _validator_fids(base, args)
+            # (a) nothing left to prove: every finding this spawn is for is already VALIDATED — typically a
+            # duplicate report that the store merged into an existing, validated finding (knowledge.write_finding).
+            if fids and not args.get("_decided") and all(
+                    (knowledge.get_finding(base, f) or {}).get("status") == "validated" for f in fids):
+                return {"error": (
+                    f"finding(s) {', '.join(fids)} are already VALIDATED (a duplicate report is merged into the "
+                    "existing finding, not validated again) — no validator is needed. Do NOT spawn one; continue "
+                    "with your other work.")}
             # (e) wrap-up band: only validators for a critical/high finding start now.
             if _budget.in_wrapup_band(p_live) and fids:
                 if not any(s in ("critical", "high") for s in _finding_severities(base, fids)):

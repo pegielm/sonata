@@ -218,7 +218,13 @@ def test_second_similar_finding_links_duplicate_and_similar(tmp_path):
     a = knowledge.write_finding(base, {"title": "SQLi in login", "severity": "high",
                                        "location": "app/login.py:10", "cwe": "CWE-89",
                                        "root_cause_key": "sqli:login", "sink": "cursor.execute(f-string)"})
-    b = knowledge.write_finding(base, {"title": "SQL injection on login", "severity": "high",
+    # the same bug class at the same file:line is the SAME vulnerability → merged at report time (one finding)
+    m = knowledge.write_finding(base, {"title": "SQL injection on login", "severity": "high",
                                        "location": "app/login.py:10", "cwe": "CWE-89",
+                                       "root_cause_key": "sqli:login", "sink": "f-string into cursor.execute"})
+    assert m["merged_into"] == a["id"] and len(knowledge.list_findings(base)) == 1
+    # without a line to compare, a shared root_cause_key / fingerprint still only LINKS the duplicate
+    b = knowledge.write_finding(base, {"title": "SQL injection on login (2)", "severity": "high",
+                                       "location": "app/login.py", "cwe": "CWE-89",
                                        "root_cause_key": "sqli:login", "sink": "f-string into cursor.execute"})
     assert b["duplicate_of"] == a["id"]           # shared root_cause_key / fingerprint → duplicate link

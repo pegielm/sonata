@@ -271,3 +271,84 @@ def analyze_duplicates(candidate: dict, existing: list[dict], body: str = "") ->
     if out["duplicate_of"] in out["similar"]:
         out["similar"].remove(out["duplicate_of"])
     return out
+
+
+# ---- report-time MERGE (same vulnerability reported twice) -------------------------------------------------
+# `analyze_duplicates` only LINKS a duplicate (duplicate_of) — both findings stay, both get validated. A real run
+# filed "/whoami accepts forged unsigned/wrong-key JWTs …" and "/whoami trusts unverified JWT claims as identity …"
+# (same CWE-347, same `app.py:29-34`, same jwt.decode at line 33) and validated each separately; their free-text
+# root_cause_keys ('whoami:jwt_decode:…' vs 'app:whoami:…') named different "functions", so even the near-match
+# missed. The merge key is structural: the SAME bug class at the SAME place —
+#   * web: the same endpoint (method-insensitive path, `endpoint_of`);
+#   * source: the same file with overlapping line ranges (the first cited `file:line[-line]`);
+# and, when both name a sink line, the SAME sink line. Different classes never merge (SQLi vs missing auth on
+# /login stay two findings), nor do two sinks at different lines of one file.
+
+_FILE_LINES = re.compile(r"([\w.\-/\\]+\.[a-z0-9]{1,6}):(\d+)(?:\s*[-–]\s*(\d+))?", re.I)
+_SINK_LINE_IN_LOC = re.compile(r"\b(?:sink|at|line)\s+(?:(?:at|line)\s+)?(?:[\w.\-/\\]+\.[a-z0-9]{1,6}:)?(\d+)\b", re.I)
+
+
+def location_lines(location: str | None) -> tuple[str, int, int] | None:
+    """The FIRST `file:line` / `file:start-end` cited in a location → (normalised file, start, end); None when the
+    location has no line-qualified file."""
+    m = _FILE_LINES.search(str(location or ""))
+    if not m:
+        return None
+    a = int(m.group(2))
+    b = int(m.group(3)) if m.group(3) else a
+    return file_of(m.group(1)), min(a, b), max(a, b)
+
+
+def sink_line(finding: dict) -> int | None:
+    """The sink's line: a `file:N` in the sink field, else 'sink at app.py:41' / 'at line 33' in the location."""
+    m = _FILE_LINES.search(str(finding.get("sink") or ""))
+    if m:
+        return int(m.group(2))
+    m = _SINK_LINE_IN_LOC.search(str(finding.get("location") or ""))
+    return int(m.group(1)) if m else None
+
+
+def same_vulnerability(a: dict, b: dict) -> str:
+    """Why two findings are the SAME vulnerability ('endpoint' | 'location'), or '' when they are not (or not
+    provably so). Requires the same non-empty bug class; never merges different sink lines."""
+    cls = bug_class(a.get("cwe"), a.get("root_cause_key"))
+    if not cls or cls != bug_class(b.get("cwe"), b.get("root_cause_key")):
+        return ""
+    sa, sb = sink_line(a), sink_line(b)
+    la, lb = location_lines(a.get("location")), location_lines(b.get("location"))
+    if sa is not None and sb is not None and sa != sb and (la is None or lb is None or la[0] == lb[0]):
+        return ""
+    ea, eb = endpoint_of(a.get("location")), endpoint_of(b.get("location"))
+    if ea and eb:
+        if ea.startswith("/") != eb.startswith("/"):  # one names no host: compare the paths
+            ea, eb = ("/" + ea.split("/", 1)[1] if not ea.startswith("/") and "/" in ea else ea,
+                      "/" + eb.split("/", 1)[1] if not eb.startswith("/") and "/" in eb else eb)
+        return "endpoint" if ea == eb else ""
+    if la and lb and la[0] and la[0] == lb[0] and la[1] <= lb[2] and lb[1] <= la[2]:
+        return "location"
+    return ""
+
+
+def merge_target(candidate: dict, existing: list[dict]) -> tuple[str, str]:
+    """(finding id to MERGE the candidate into, reason) or ('', ''). Only original, non-refuted findings are merge
+    targets (a refuted one is re-examined as a new finding instead of being silently absorbed). An existing
+    finding that lists the candidate's title among its `aliases` (an earlier merge) always matches."""
+    cid = candidate.get("id")
+    title = _norm(candidate.get("title"))
+    hits: list[dict] = []
+    for f in existing or []:
+        fid = f.get("id")
+        if not fid or fid == cid or str(f.get("duplicate_of") or "").strip():
+            continue
+        if str(f.get("status") or "").strip().lower() == "refuted":
+            continue
+        aliases = f.get("aliases") if isinstance(f.get("aliases"), list) else []
+        if title and title in {_norm(x) for x in aliases}:
+            return fid, "alias"
+        why = same_vulnerability(candidate, f)
+        if why:
+            hits.append({**f, "_why": why})
+    if not hits:
+        return "", ""
+    hits.sort(key=lambda f: str(f.get("created_at") or ""))
+    return hits[0]["id"], hits[0]["_why"]

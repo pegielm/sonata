@@ -38,6 +38,13 @@ from . import fingerprint as _fp
 # Stage directories (also the names we must exclude from the "source" listing in the prompt).
 SECTION_DIRS = ("overview", "attack-surface", "findings", "validation", "final")
 FINDINGS_DIR = "findings"
+_SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+# A re-report under the same title: these keep their stored value when the new report leaves them empty …
+_REREPORT_KEEP = ("location", "cvss", "cwe", "impact", "reproduction", "poc_path", "mitigation", "evidence_id",
+                  "provenance", "gate_reason", "root_cause_key", "sink", "threat_actor", "boundary", "target",
+                  "needs_info_reason", "next_step")
+# … and these (set only by the validation / review / merge paths) are carried over unchanged.
+_REREPORT_CARRY = ("validations", "citation", "held_by", "aliases", "merged_reports")
 
 # A model occasionally leaks its tool-call markup into ONE argument, swallowing the arguments after it, e.g.
 #   impact = 'Unauthenticated read ...</impact>\n<parameter name="mitigation">Resolve the path ...'
@@ -251,12 +258,35 @@ class FileStore:
         return self._shape_data(meta, body, section, base, p)
 
     def write_finding(self, base: str, finding: dict) -> dict:
+        """Record a finding. Three cases:
+
+        * a NEW vulnerability → a new `finding-<slug(title)>.md`;
+        * a RE-REPORT under the same title (same id) → updated in place: fields the new report leaves empty keep
+          their value, and the validation state (status, evidence, provenance, the validation trail) survives —
+          a re-report used to reset a validated finding to 'open' and drop its evidence;
+        * the SAME vulnerability under another title (same bug class at the same endpoint / overlapping
+          file:line range, `fingerprint.merge_target`) → MERGED into the existing finding: the report is
+          appended to its body, its title becomes an alias, the higher severity wins, the status is kept. The
+          returned row is the existing finding's, with `merged_into` set (the agent is told; no second
+          finding, so no second validator). Distinct classes on one endpoint (SQLi vs missing auth) never merge.
+        """
         finding = repair_leaked_params(finding)
         title = (finding.get("title") or "untitled finding").strip()
         item_id = f"finding-{_slug(title)}"
         now = _now()
         d = Path(base) / FINDINGS_DIR
         existing = self._find(base, item_id)
+        if existing is None and not finding.get("_no_merge"):
+            try:
+                cand = {**finding, "id": item_id, "title": title}
+                target, why = _fp.merge_target(cand, self.list_findings(base))
+            except Exception:  # noqa: BLE001 — a merge-analysis failure must never lose the finding
+                target, why = "", ""
+            if target:
+                merged = self._merge_finding(base, target, finding, title, why)
+                if merged is not None:
+                    return merged
+        existing = copy.deepcopy(existing) if existing else None
         created = existing.get("created_at", now) if existing else now
         meta = {
             "id": item_id,
@@ -296,10 +326,24 @@ class FileStore:
                 v = existing.get(k)
             if v not in (None, "", []):
                 meta[k] = v
+        if existing:
+            # RE-REPORT of the same finding: what the new report leaves empty keeps its value, and the validation
+            # state is the validators' (an explicit status in the report still wins).
+            for k in _REREPORT_KEEP:
+                if meta.get(k) in (None, "") and existing.get(k) not in (None, ""):
+                    meta[k] = existing[k]
+            if not str(finding.get("status") or "").strip():
+                meta["status"] = str(existing.get("status") or "open").strip().lower()
+            for k in _REREPORT_CARRY:
+                if k not in meta and existing.get(k) not in (None, "", []):
+                    meta[k] = existing[k]
         # Deterministic fingerprint + NON-BLOCKING duplicate link: a collision with another existing
         # finding is recorded as `duplicate_of` (surfaced to the agent/UI), never rejected.
         meta["fingerprint"] = _fp.fingerprint(meta["cwe"], meta["root_cause_key"], meta["location"], meta["sink"])
         body = (finding.get("detail") or "").strip()
+        if existing and not body:
+            loaded = _load(d / f"{item_id}.md")
+            body = loaded[1] if loaded else ""
         dup = str(finding.get("duplicate_of") or "").strip()
         # One analysis pass gives both the duplicate link AND the `similar` set (same bug class + file/endpoint)
         # so the UI can offer "related findings" without re-scanning. An explicit duplicate_of still wins.
@@ -315,6 +359,45 @@ class FileStore:
         p.write_text(_dump(meta, body), encoding="utf-8")
         _invalidate(p)
         return self._shape_finding(meta, body, base, p)
+
+    def _merge_finding(self, base: str, target_id: str, finding: dict, title: str, why: str) -> dict | None:
+        """Fold a report of the SAME vulnerability into the existing finding `target_id` (see write_finding)."""
+        path = self._resolve_finding_path(base, target_id)
+        loaded = _load(path) if path is not None else None
+        if not loaded:
+            return None
+        meta, body = copy.deepcopy(loaded[0]), loaded[1]
+        now = _now()
+        new_sev = (finding.get("severity") or "").strip().lower()
+        if _SEV_RANK.get(new_sev, -1) > _SEV_RANK.get(str(meta.get("severity") or "").lower(), -1):
+            meta["severity"] = new_sev  # keep the HIGHEST severity reported for the vulnerability
+        for k in ("location", "cvss", "cwe", "impact", "reproduction", "mitigation", "poc_path", "sink",
+                  "root_cause_key", "threat_actor", "boundary", "target"):
+            v = str(finding.get(k) or "").strip()
+            if v and not str(meta.get(k) or "").strip():
+                meta[k] = v  # fill what the original left empty; never overwrite it
+        aliases = meta.get("aliases") if isinstance(meta.get("aliases"), list) else []
+        if title != meta.get("title") and title not in aliases:
+            aliases.append(title)
+        meta["aliases"] = aliases
+        reports = meta.get("merged_reports") if isinstance(meta.get("merged_reports"), list) else []
+        reports.append({"title": title, "severity": new_sev, "by": finding.get("source_session_id") or "",
+                        "role": finding.get("source_role") or "", "at": now, "reason": why})
+        meta["merged_reports"] = reports[-20:]
+        detail = (finding.get("detail") or "").strip()
+        if detail and detail not in body:
+            who = " / ".join(x for x in (str(finding.get("source_role") or ""),
+                                          str(finding.get("source_session_id") or "")) if x)
+            body = (body.rstrip() + f"\n\n---\n**Merged report** — \"{title}\""
+                    + (f" ({who})" if who else "") + f", {now}:\n\n" + detail[:4000]).strip()
+        meta["fingerprint"] = _fp.fingerprint(meta.get("cwe"), meta.get("root_cause_key"), meta.get("location"),
+                                              meta.get("sink"))
+        meta["updated_at"] = now
+        path.write_text(_dump(meta, body), encoding="utf-8")
+        _invalidate(path)
+        row = self._shape_finding(meta, body, base, path)
+        row.update(merged_into=meta.get("id"), merged_title=title, merge_reason=why)
+        return row
 
     # ---- updates / deletes (locate the file by id) ---------------------
     def update_data(self, base: str, eid: str, patch: dict) -> dict | None:
@@ -364,6 +447,11 @@ class FileStore:
             for p in d.glob("*.md"):
                 loaded = _load(p)
                 if loaded and (_slug(loaded[0].get("title", "")) == target or p.stem.replace("finding-", "") == target):
+                    return p
+            for p in d.glob("*.md"):  # a title the finding was MERGED under (an alias) still resolves to it
+                loaded = _load(p)
+                aliases = loaded[0].get("aliases") if loaded else None
+                if isinstance(aliases, list) and any(_slug(str(a)) == target for a in aliases):
                     return p
         return None
 
@@ -490,6 +578,9 @@ class FileStore:
                 continue
             s = _slug(t)
             hit = next((it["id"] for it in items if _slug(it["title"]) == s), None)
+            if hit is None:  # a title the finding was merged under (an alias) or its alias id
+                hit = next((it["id"] for it in items for a in (it.get("aliases") or [])
+                            if s == _slug(str(a)) or t == f"finding-{_slug(str(a))}"), None)
             if hit is None:
                 hit = next((it["id"] for it in items if s and s in _slug(it["title"])), None)
             if hit:
@@ -771,6 +862,9 @@ class FileStore:
             "similar": meta.get("similar") if isinstance(meta.get("similar"), list) else [],
             "validations": meta.get("validations") if isinstance(meta.get("validations"), list) else [],
             "held_by": meta.get("held_by") or "",     # session currently working this finding (if any)
+            # other titles the SAME vulnerability was reported under (merged at report time) + those reports.
+            "aliases": meta.get("aliases") if isinstance(meta.get("aliases"), list) else [],
+            "merged_reports": meta.get("merged_reports") if isinstance(meta.get("merged_reports"), list) else [],
             "target": meta.get("target") or "",       # the in-scope target this finding is on
             "needs_info_reason": meta.get("needs_info_reason") or "",
             "next_step": meta.get("next_step") or "",

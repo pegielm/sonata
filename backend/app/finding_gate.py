@@ -141,7 +141,16 @@ def reject_finding(title: str, detail: str, severity: str, *, impact: str = "", 
 
 
 def duplicate_note(row: dict) -> str:
-    """Agent-facing suffix for a report_finding result when the store linked it to an existing finding."""
+    """Agent-facing suffix for a report_finding result when the store MERGED it into, or linked it to, an existing
+    finding."""
+    into = str((row or {}).get("merged_into") or "").strip()
+    if into:
+        where = {"endpoint": "the same endpoint", "location": "an overlapping file:line range",
+                 "alias": "a title it was already merged under"}.get(str(row.get("merge_reason") or ""), "the same place")
+        return (f" NOTE: '{row.get('merged_title') or ''}' is the SAME vulnerability as existing finding '{into}' "
+                f"('{row.get('title')}': same bug class at {where}). Your report was MERGED into it (detail appended, "
+                f"higher severity kept); its status is '{row.get('status') or 'open'}'. Use id '{into}' from now on, "
+                "do NOT re-report it and do NOT spawn a separate validator for it.")
     dup = str((row or {}).get("duplicate_of") or "").strip()
     if not dup:
         return ""
