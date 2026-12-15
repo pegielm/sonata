@@ -1,0 +1,7 @@
+outputs/
+users.db
+__pycache__/
+*.pyc
+container.sh
+Dockerfile
+.dockerignore

@@ -146,6 +146,24 @@ def test_target_lifecycle_no_health_check():
     assert any(c["id"] == "target.no_health_check" and c["level"] == "warn" for c in out)
 
 
+def test_target_lifecycle_warns_when_the_managed_target_runs_on_the_host():
+    # A managed target runs as the operator; an RCE in it hands the agents the operator's shell.
+    out = preflight.check_target_lifecycle({"target_start_cmd": "python -m flask --app app run --port 5000",
+                                            "target_health_url": "http://127.0.0.1:5000/"})
+    c = next(c for c in out if c["id"] == "target.runs_on_host")
+    assert c["level"] == "warn" and "container" in c["detail"] and c["field"] == "target_start_cmd"
+
+
+def test_target_lifecycle_no_host_warning_for_a_containerized_start():
+    for cmd in ("docker run --rm -p 127.0.0.1:5000:5000 sonata-sample-target",
+                "docker compose -f sample-target/compose.yml up", "podman run -d app", "make sample-target",
+                "bash sample-target/container.sh up", "/usr/bin/docker container run x"):
+        out = preflight.check_target_lifecycle({"target_start_cmd": cmd, "target_health_tcp": "127.0.0.1:5000"})
+        assert not any(c["id"] == "target.runs_on_host" for c in out), cmd
+    assert not preflight.looks_containerized("python app.py --name docker")
+    assert preflight.check_target_lifecycle({}) == []
+
+
 def test_access_bound_beyond_loopback():
     out = preflight.check_access(bound_host="0.0.0.0", auth_enabled=False)
     assert out and out[0]["id"] == "access.bound_beyond_loopback"

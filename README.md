@@ -206,23 +206,44 @@ sonata --open                                   # serves http://127.0.0.1:8000 a
 2. **Add a connection.** Open **Settings → AI connections** and add a connection for the runtime you want
    to use, for example an OpenAI-compatible endpoint with its base URL and API key. Press **Test** to
    check it. CLI-based runtimes (Claude, Copilot, Codex, Cursor) use your existing CLI login.
-3. **Create an engagement.** Create a new pentest, then either fill in the form or let the setup agent
-   guide you. For a first run, use the bundled vulnerable demo app:
+3. **Start the demo target in a container.** The bundled vulnerable app has remote code execution built
+   in, so run it contained rather than on your machine:
+
+   ```bash
+   make sample-target          # or: bash sample-target/container.sh up
+   ```
+
+   This builds `sample-target/Dockerfile` and runs the container `sonata-sample-target`: an unprivileged
+   user, every capability dropped, `no-new-privileges`, a read-only root filesystem, no host mounts, and
+   the port published only on `127.0.0.1:5000` (and, on a Linux Docker engine, on the `docker0` gateway so
+   the Docker sandbox can reach it). `make sample-target-status` prints the URLs; `make sample-target-down`
+   removes it. Without `make` (Docker Desktop on Windows), see
+   [sample-target/README.md](sample-target/README.md).
+4. **Create an engagement.** Create a new pentest, then either fill in the form or let the setup agent
+   guide you. For a first run:
    - mode: `pentest`
    - working directory: the absolute path of `sample-target/` in your checkout
-   - target: `http://127.0.0.1:5000`. If you want validators to run proofs of concept against it, start
-     it first with `pip install flask pyjwt && python sample-target/app.py`. Preferably install the
-     dependencies in a separate virtual environment.
-   - scope: `127.0.0.1:5000`
-4. **Configure the roster.** In **Overview**, choose a runtime and model for each stage, then use the
+   - target and scope, by where the agents run:
+
+     | Agents run | Target | Scope |
+     |---|---|---|
+     | on the host (sandbox off) | `http://127.0.0.1:5000` | `127.0.0.1:5000` |
+     | in the Docker sandbox, Linux engine | `http://172.17.0.1:5000` (the `docker0` gateway) | `172.17.0.1:5000` |
+     | in the Docker sandbox, Docker Desktop | `http://host.docker.internal:5000` | `host.docker.internal:5000` |
+
+5. **Configure the roster.** In **Overview**, choose a runtime and model for each stage, then use the
    test-configuration button to check every seat.
-5. **Launch** the first stage (`code-analysis`). With the default `supervised` autonomy, each agent asks
+6. **Launch** the first stage (`code-analysis`). With the default `supervised` autonomy, each agent asks
    before it hands off to the next stage and before risky actions. Answer in the agent's window.
-6. **Review the results** under **Vulnerabilities** and **Report**, or read the Markdown files in
+7. **Review the results** under **Vulnerabilities** and **Report**, or read the Markdown files in
    `sample-target/outputs/`. Export from the Overview page.
 
-> The sample target is deliberately insecure. It binds `0.0.0.0` with Flask debug mode enabled. Run it
-> only on a machine and network you trust, and stop it when you are done.
+> The sample target is deliberately insecure. You can also run it directly with
+> `pip install -r sample-target/requirements.txt && python -m flask --app app run --host 127.0.0.1 --port 5000`
+> (from `sample-target/`), but **avoid it**: the app then runs as you, on your machine, and its command
+> injection gives every agent a shell with your user's rights (your files, your credentials, and, if you
+> are in the `docker` or `sudo` group, effectively root). `python app.py` is worse: it also binds `0.0.0.0`
+> with the Werkzeug debugger enabled. Stop the target when you are done.
 
 ---
 
@@ -812,6 +833,26 @@ The Cursor and Codex runtimes cannot pause for per-command approval. Their own s
 without asking, even in a `supervised` or `assisted` engagement. Preflight and the agent configuration
 dialog warn about this.
 
+### Managed and local targets
+
+A managed target (`target_start_cmd`, the Target panel, `sonata engage --target-start-cmd`) is started by
+sonata **on the host, as your user**, and so is any target you start yourself with `python app.py` or
+similar. If the target has a remote-code-execution class vulnerability (command or code injection,
+deserialization, file upload to an executable path, a debug console), exploiting it gives the agents a
+shell with your rights: your files, your credentials, your SSH keys and, if you are in the `docker` or
+`sudo` group, effectively root. The Docker sandbox does not help here, because it contains the agents,
+not the target.
+
+Run such targets in a container instead: an unprivileged user, `--cap-drop ALL`,
+`--security-opt no-new-privileges`, a read-only root filesystem, no host mounts and no Docker socket, with
+the port published on `127.0.0.1` only. `make sample-target` does this for the bundled demo app (see
+[sample-target/Dockerfile](sample-target/Dockerfile) and
+[sample-target/container.sh](sample-target/container.sh)); a `target_start_cmd` can run `docker run ...`
+or `docker compose up` the same way. Preflight warns (`target.runs_on_host`) when the start command does
+not look containerized. Agents are also told that post-exploitation of the machine hosting the target
+(privilege escalation, `docker`/`sudo` abuse, credential harvesting, persistence, pivoting) needs your
+explicit approval, and unattended runs refuse such requests unless you pre-authorized them.
+
 ### Guided setup
 
 The setup agent may propose the managed-target command (`target_start_cmd`, `target_stop_cmd`,
@@ -974,9 +1015,10 @@ Limits:
   a Linux engine with the `bridge` network they are not containerized. They fall back to the host, or
   are refused with `sandbox_strict`. Claude and Copilot need no bridge. Use `sandbox_network: host` if
   you need Codex or Cursor in the container.
-- A managed target still runs on the host. From the container, reach it at
+- A managed target still runs on the host, as your user (see
+  [Managed and local targets](#managed-and-local-targets)). From the container, reach it at
   `host.docker.internal:<port>`, which requires the target to listen on an address the container can
-  reach.
+  reach. `make sample-target` publishes the demo app on the `docker0` gateway for this.
 - The browser tool runs in the backend, so it is refused in sandbox mode.
 
 Build the images with `make sandbox-image` or `make worker-image`. The `tools` image contains pentest

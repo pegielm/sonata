@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import shutil
 from typing import Any, Callable
 
@@ -995,6 +996,19 @@ def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | Non
 # ==================================================================================================
 # TARGET LIFECYCLE
 # ==================================================================================================
+# A start command that runs the target in a container / VM rather than directly as the operator's user.
+_CONTAINERIZED_START = re.compile(
+    r"(?:^|[\s;&|(/\\])(?:docker|podman|nerdctl)(?:\.exe)?\s+(?:container\s+)?(?:run|start|compose\b)|"
+    r"(?:^|[\s;&|(/\\])docker-compose(?:\.exe)?\s|(?:^|[\s;&|(/\\])(?:kubectl|vagrant|lxc|incus)\s|"
+    r"\bmake\s+sample-target\b|\bsample-target/container\.sh\b", re.I)
+
+
+def looks_containerized(start_cmd: str | None) -> bool:
+    """Does a managed-target start command run the target in a container/VM (docker/podman run, compose,
+    kubectl, vagrant, the bundled `make sample-target`) rather than as the operator's own process?"""
+    return bool(_CONTAINERIZED_START.search(str(start_cmd or "")))
+
+
 def check_target_lifecycle(pentest: dict) -> list[dict]:
     import os
     out: list[dict] = []
@@ -1003,6 +1017,16 @@ def check_target_lifecycle(pentest: dict) -> list[dict]:
         return out
     health_url = (pentest.get("target_health_url") or "").strip()
     health_tcp = (pentest.get("target_health_tcp") or "").strip()
+    if not looks_containerized(start):
+        out.append(_check("target.runs_on_host", "warn", "target-lifecycle", "Managed target runs on your machine",
+                          "The managed target is started on the HOST as the operator's user (the Docker sandbox "
+                          "contains the agents, not the target). If it has a remote-code-execution class "
+                          "vulnerability, exploiting it gives the agents a shell with your rights (files, "
+                          "credentials, and root-equivalent access when you are in the docker or sudo group). "
+                          "Run such targets in a container instead (unprivileged user, --cap-drop ALL, "
+                          "--security-opt no-new-privileges, --read-only, no host mounts, port on 127.0.0.1 "
+                          "only) — e.g. `make sample-target` for the bundled demo app.",
+                          field="target_start_cmd"))
     if not health_url and not health_tcp:
         out.append(_check("target.no_health_check", "warn", "target-lifecycle", "No health check",
                           "A target start command is set but there is no health check (URL or host:port), so the "
