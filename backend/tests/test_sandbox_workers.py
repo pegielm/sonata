@@ -264,6 +264,7 @@ def test_claude_transport_wraps_sdk_command(tmp_path, pentest, monkeypatch):
     from app import claude_sandbox
 
     monkeypatch.setattr(sandbox, "_docker_bin", lambda: "docker")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-not-a-real-token")  # sandboxed Claude needs a token / key
     opts = ClaudeAgentOptions(cwd=pentest["working_dir"], system_prompt="hello")
     t = claude_sandbox.transport_for(opts, "sbw")
     assert isinstance(t, claude_sandbox.SandboxedCLITransport)

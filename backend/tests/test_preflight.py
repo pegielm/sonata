@@ -297,10 +297,15 @@ def _sbx_pentest(tmp_path, **over):
             "sandbox_image": "sonata-worker", "agents": [{"role": "code-analysis", "runtime": "claude"}], **over}
 
 
+def _token_auth():
+    from app import claude_auth
+    return claude_auth.SandboxAuth("token", source="settings", token="test-not-a-real-token")
+
+
 def test_runtimes_sandboxed_cli_does_not_need_the_host_cli(tmp_path):
     # --sandbox docker: the claude CLI runs inside the worker image, so a host without it is NOT an error.
     out = preflight.check_runtimes(_sbx_pentest(tmp_path), which=lambda c: None, login=lambda rt: "no-cli",
-                                   providers=[])
+                                   providers=[], claude_auth=_token_auth())
     assert not any(c["level"] == "error" for c in out), out
     assert any(c["id"] == "runtimes.cli_in_sandbox:claude" and c["level"] == "info" for c in out)
 
@@ -308,7 +313,7 @@ def test_runtimes_sandboxed_cli_does_not_need_the_host_cli(tmp_path):
 def test_runtimes_sandboxed_cli_on_the_default_image_warns(tmp_path, monkeypatch):
     monkeypatch.delenv("SONATA_SANDBOX_IMAGE", raising=False)
     out = preflight.check_runtimes(_sbx_pentest(tmp_path, sandbox_image=None), which=lambda c: None,
-                                   login=lambda rt: "no-cli", providers=[])
+                                   login=lambda rt: "no-cli", providers=[], claude_auth=_token_auth())
     assert any(c["id"] == "runtimes.cli_image:claude" and c["level"] == "warn" for c in out)
     assert not any(c["level"] == "error" for c in out)
 

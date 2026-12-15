@@ -534,13 +534,61 @@ def _sandboxed_cli(pentest: dict, runtime: str) -> str | None:
     return (pentest.get("sandbox_image") or "").strip() or _default_sandbox_image()
 
 
+def _claude_seats_need_cli_auth(pentest: dict, gateway: Callable[[str | None], dict | None] | None = None) -> bool:
+    """True when some Claude seat authenticates with the CLI's own credential (not a gateway connection's key)."""
+    if gateway is None:
+        try:
+            from .orchestration import resolve_claude_conn as gateway
+        except Exception:  # noqa: BLE001
+            gateway = lambda _pid: None  # noqa: E731
+    seats = [a for a in _roster(pentest) if _seat_runtime(a) == "claude"]
+    for a in seats or [{}]:
+        gw = gateway(a.get("provider_id")) or {}
+        if not gw.get("api_key"):
+            return True
+    return False
+
+
+def check_claude_sandbox_auth(pentest: dict, *, auth: Any = None,
+                              gateway: Callable[[str | None], dict | None] | None = None) -> list[dict]:
+    """Docker sandbox with containerized Claude seats: they need a long-lived token or an API key (the login file
+    is no longer mounted — see claude_auth). Never shows the token. `auth`: an injected claude_auth.SandboxAuth."""
+    if not _claude_seats_need_cli_auth(pentest, gateway):
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude workers use a gateway key",
+                       "Claude seats in the Docker sandbox authenticate with their gateway connection's API key; "
+                       "your Claude login is not mounted into the container.", field=None)]
+    from . import claude_auth
+    a = auth if auth is not None else claude_auth.sandbox_auth(claude_auth.default_cli_env())
+    if a.mode == "api_key":
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude workers use an API key",
+                       f"Claude workers in the Docker sandbox authenticate with {a.source} (forwarded by name). "
+                       "Your Claude login is not mounted into the container.", field=None)]
+    if a.mode == "token":
+        where = {"env": "the CLAUDE_CODE_OAUTH_TOKEN environment variable", "settings": "Settings → Connections",
+                 "file": "the SONATA_CLAUDE_TOKEN_FILE file"}.get(a.source, a.source)
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude long-lived token configured",
+                       f"Claude workers in the Docker sandbox use the long-lived token from {where} (forwarded by "
+                       "name, never shown). Your Claude login is not mounted into the container. Agents inside "
+                       "the container can read the token.", field=None)]
+    if a.mode == "mount":
+        return [_check("runtimes.claude_sandbox_auth", "warn", "runtimes", "Claude login mounted into the container",
+                       "SONATA_SANDBOX_CREDS_CLAUDE opts into mounting your Claude login file read-only. The CLI "
+                       "inside may refresh it and invalidate your host login. Prefer a long-lived token: "
+                       + claude_auth.FIX_HINT + ".", field=None)]
+    return [_check("runtimes.claude_sandbox_auth", "error", "runtimes", "No Claude token for Docker workers",
+                   "Claude seats run inside the Docker sandbox, which no longer mounts your Claude login (the CLI "
+                   "there would rotate its refresh token and log you out on the host). Fix: "
+                   + claude_auth.FIX_HINT + ". An ANTHROPIC_API_KEY works too.", field="sandbox")]
+
+
 def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None = None,
                    login: Callable[[str], str] | None = None,
                    providers: list[dict] | None = None,
-                   known_models: Callable[[str], list[str]] | None = None) -> list[dict]:
+                   known_models: Callable[[str], list[str]] | None = None,
+                   claude_auth: Any = None) -> list[dict]:
     """`which`: CLI lookup. `login(runtime) -> 'ok'|'not-logged-in'|'no-cli'|'unknown'`. `providers`: the
     configured OpenAI-compatible connections (for openai seats). `known_models(runtime)` -> ids (or [] =
-    unknown — skip the model check)."""
+    unknown — skip the model check). `claude_auth`: an injected claude_auth.SandboxAuth (tests)."""
     from . import confinement
     from .roles import role_for
     which = which or shutil.which
@@ -588,8 +636,11 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
                                   f"{rt} CLI runs in the sandbox image",
                                   f"The '{rt}' workers run inside the sandbox container (image '{img}'), so the "
                                   f"host does not need the {rt} CLI. The image must provide it (sonata-worker "
-                                  "does); its login comes from the read-only credential mount or the runtime's "
-                                  "key variable.", field=None))
+                                  "does); it authenticates with the runtime's key or token variable"
+                                  + (" (see the Claude token check)." if rt == "claude" else
+                                     " or a read-only credential mount."), field=None))
+            if rt == "claude":
+                out += check_claude_sandbox_auth(pentest, auth=claude_auth)
             continue
         state = login(rt)
         if state == "no-cli" or (state == "unknown" and not which(_cli_name(rt))):

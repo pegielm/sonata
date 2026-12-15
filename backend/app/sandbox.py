@@ -26,7 +26,8 @@ FULL CONTROL (``sandbox_full_control``, opt-in, docker only): agent commands and
 ROOT inside the container (``docker exec -u 0:0``) so they can install tools and build. The container keeps
 ``--cap-drop ALL`` (+ only :data:`FULL_CONTROL_CAP_ADD`), no-new-privileges, Docker's default seccomp and
 AppArmor/SELinux profiles, memory/pids/nofile limits, no devices, no host namespaces (host network refused), no
-docker socket and only the workspace (rw) + read-only credential files mounted — :func:`assert_safe_run_argv`
+docker socket and only the workspace (rw) + read-only credential files mounted (Claude: none by default — see
+:mod:`app.claude_auth`) — :func:`assert_safe_run_argv`
 enforces all of it on the final argv. gVisor (``runsc``) is used automatically when the engine has it
 (:func:`isolation_info`; override with ``$SONATA_SANDBOX_RUNTIME``). Which approval gates relax for such
 in-container commands is defined in :mod:`app.full_control`.
@@ -770,26 +771,33 @@ class DockerExecutor(Executor):
             pass
 
     # ---- native agent CLIs inside the container (sandboxed workers) ----
-    def ensure_worker(self, runtime: str) -> None:
-        """Ensure the container exists WITH `runtime`'s read-only credential mounts. Mounts are fixed at `docker
-        run` time, so the first worker of a runtime that needs a new mount REPLACES a running container (its
-        background processes are lost; /workspace is kept) — logged. Raises SandboxError (fail closed)."""
+    def ensure_worker(self, runtime: str, mount: bool = True) -> None:
+        """Ensure the container exists WITH `runtime`'s read-only credential mounts (`mount=False`: WITHOUT them —
+        e.g. a Claude worker authenticating with a long-lived token, see claude_auth). Mounts are fixed at `docker
+        run` time, so a worker whose mount set differs from the running container's REPLACES it (its background
+        processes are lost; /workspace is kept) — logged. Raises SandboxError (fail closed)."""
         with self._lock:
-            if runtime not in self._cred_runtimes:
+            if (runtime in self._cred_runtimes) != bool(mount):
                 before = self.config_label()
-                self._cred_runtimes.add(runtime)
+                if mount:
+                    self._cred_runtimes.add(runtime)
+                else:
+                    self._cred_runtimes.discard(runtime)
                 if self._ready and self.config_label() != before:
-                    log.warning("sandbox %s: recreating the container to add %s credential mounts", self.name, runtime)
+                    log.warning("sandbox %s: recreating the container to %s %s credential mounts", self.name,
+                                "add" if mount else "drop", runtime)
                     self._ready = False
         self.ensure()
 
     def cli_exec_argv(self, runtime: str, cli_argv: list[str], cwd: str | None = None,
-                      env: dict[str, str] | None = None, exec_id: str | None = None) -> tuple[list[str], str]:
+                      env: dict[str, str] | None = None, exec_id: str | None = None,
+                      pre: str = "") -> tuple[list[str], str]:
         """(docker argv, exec_id) that runs an agent CLI inside the container: `-i` keeps stdin open (the SDKs
         speak JSON over stdio), the CLI runs as its own process group whose id is recorded for kill_exec, and
         its exit code is docker exec's. Env crosses by NAME only: FORWARD_ENV + this runtime's credential /
         SDK-control variables (:func:`cli_env_names`); every other host variable stays outside. Host
-        workspace paths in the CLI's arguments are rewritten to /workspace. Does NOT ensure the container."""
+        workspace paths in the CLI's arguments are rewritten to /workspace. `pre`: a fixed shell snippet run
+        before the CLI starts (never built from agent input). Does NOT ensure the container."""
         exec_id = exec_id or uuid.uuid4().hex[:12]
         argv = [self._bin(), "exec", "-i", *self._exec_user(), "-w", self.container_cwd(cwd),
                 "-e", f"HOME={SANDBOX_HOME}"]
@@ -799,7 +807,8 @@ class DockerExecutor(Executor):
             env = {**os.environ, **envguard.runtime_auth(runtime)}
         for k in cli_env_names(runtime, env):
             argv += ["-e", k]
-        wrapper = ('mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec "$@"')
+        wrapper = ((pre.strip() + '; ' if pre.strip() else '')
+                   + 'mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec "$@"')
         argv += [self.name, "setsid", "-w", "sh", "-c", wrapper, "sonata-cli",
                  *[self.to_container(str(a)) for a in cli_argv]]
         return argv, exec_id
@@ -940,6 +949,10 @@ class CliSpec:
 CLI_SPECS: dict[str, CliSpec] = {
     # ~/.claude/.credentials.json (and ~/.claude.json, config+state the CLI rewrites → NOT mounted by default):
     # verified in claude_agent_sdk/_internal/session_resume.py::_copy_auth_files. ANTHROPIC_API_KEY: same file.
+    # The login file is mounted ONLY on the explicit opt-in SONATA_SANDBOX_CREDS_CLAUDE=mount (CliPlan.ensure /
+    # claude_auth): the CLI rotates its refresh token, so a read-only copy in a container logs the host out.
+    # Sandboxed Claude workers use CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`, forwarded by name via the
+    # CLAUDE_CODE_ prefix) or an API key instead.
     # ENABLE_TOOL_SEARCH / ANTHROPIC_BASE_URL: set by build_options (tools loaded up front; an Anthropic-compatible
     # gateway). Not forwarding them made a containerized worker defer its tools and ignore a gateway.
     "claude": CliSpec("claude", (".claude/.credentials.json",),
@@ -974,7 +987,11 @@ def credential_mounts(runtime: str, *, home: str | os.PathLike | None = None,
     override = env.get(f"SONATA_SANDBOX_CREDS_{runtime.upper()}")
     rels: tuple[str, ...] = spec.cred_files
     if override is not None:
-        rels = () if override.strip().lower() in ("", "none") else tuple(x.strip() for x in override.split(","))
+        o = override.strip().lower()
+        if o == "mount":  # the explicit opt-in keyword (claude_auth.MOUNT_OPT_IN): the runtime's default files
+            rels = spec.cred_files
+        else:
+            rels = () if o in ("", "none") else tuple(x.strip() for x in override.split(","))
     h = Path(home) if home is not None else Path.home()
     out: list[tuple[str, str]] = []
     for rel in rels:
@@ -1191,6 +1208,10 @@ class CliPlan:
     runtime: str
     cwd: str
     exec_ids: list[str] = field(default_factory=list)
+    # Mount this runtime's credential FILES? None = the runtime default: True, except claude, which mounts its
+    # login file only on the explicit opt-in (claude_auth: long-lived token / API key instead).
+    mount_creds: bool | None = None
+    pre: str = ""  # fixed shell snippet run before the CLI (claude: drop any stale login file)
 
     @property
     def network(self) -> str:
@@ -1204,10 +1225,24 @@ class CliPlan:
         return self.executor._bin()
 
     def ensure(self) -> None:
-        self.executor.ensure_worker(self.runtime)
+        mount = self.mount_creds
+        if mount is None:
+            if self.runtime == "claude":
+                from . import claude_auth  # lazy
+
+                auth = claude_auth.sandbox_auth(claude_auth.default_cli_env())
+                if auth.refusal:
+                    raise SandboxError(auth.refusal)
+                mount = auth.mount
+            else:
+                mount = True
+        if mount:
+            self.executor.ensure_worker(self.runtime)
+        else:
+            self.executor.ensure_worker(self.runtime, mount=False)
 
     def argv(self, cli_argv: list[str], env: dict[str, str] | None = None) -> tuple[list[str], str]:
-        argv, exec_id = self.executor.cli_exec_argv(self.runtime, cli_argv, self.cwd, env)
+        argv, exec_id = self.executor.cli_exec_argv(self.runtime, cli_argv, self.cwd, env, pre=self.pre)
         self.exec_ids.append(exec_id)
         return argv, exec_id
 
@@ -1323,7 +1358,17 @@ def backends(*, refresh: bool = False) -> dict:
     iso = isolation_info(refresh=refresh) if ok else {"level": "unknown", "full_control_level": "unknown",
                                                      "runtime": "", "runtimes": []}
     fc_level = str(iso.get("full_control_level") or iso.get("level") or "unknown")
-    return {"host_os": host_os(), "container_cli": container_cli(), "backends": [
+    try:  # how sandboxed Claude workers would authenticate (never the token itself)
+        from . import claude_auth
+        cst = claude_auth.status()
+    except Exception:  # noqa: BLE001
+        cst = {"claude_token_set": False, "claude_api_key_set": False}
+    return {"host_os": host_os(), "container_cli": container_cli(),
+            "claude_token_set": bool(cst.get("claude_token_set")),
+            "claude_api_key_set": bool(cst.get("claude_api_key_set")),
+            "claude_token_source": cst.get("claude_token_source"),
+            "claude_mount_opt_in": bool(cst.get("claude_mount_opt_in")),
+            "backends": [
         {"id": "off", "label": "Host", "available": True, "reason": ""},
         {"id": "docker", "label": "Docker", "available": bool(ok), "reason": "" if ok else unavailable_reason()},
     ], "isolation": {

@@ -229,6 +229,9 @@ class SettingsBody(BaseModel):
     # research.py: {search_provider, brave_api_key, searxng_url, nvd_api_key, cache_ttl_h}. A missing / null key
     # or URL keeps the stored one, "" clears it. Validated in research.merge_update (422 on a bad value).
     research: dict | None = None
+    # claude_auth.py: {oauth_token} — the long-lived `claude setup-token` token for Docker workers. Write-only:
+    # a missing / null token keeps the stored one, "" removes it. Validated in claude_auth.merge_update.
+    claude: dict | None = None
 
     @field_validator("agent_shells")
     @classmethod

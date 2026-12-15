@@ -958,8 +958,11 @@ def _settings_with_shells() -> dict:
     rep = _opsh.shells_report()
     from . import notify as _notify
     from . import research as _research
-    # The notification webhook URL and the research keys are secrets: the API returns only whether each is set.
+    from . import claude_auth as _claude_auth
+    # The notification webhook URL, the research keys and the Claude token are secrets: the API returns only
+    # whether each is set.
     return {**SETTINGS, "notify": _notify.public_view(SETTINGS), "research": _research.public_view(SETTINGS),
+            "claude": _claude_auth.public_view(SETTINGS),
             "shells": rep["available"],
             "shell_default": rep["default"],
             "enabled_shells": [s["kind"] for s in rep["shells"]]}
@@ -1016,6 +1019,13 @@ async def update_settings(body: SettingsBody) -> dict:
         from . import research as _research
         try:
             SETTINGS["research"] = _research.merge_update(SETTINGS.get("research"), research_patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    claude_patch = getattr(body, "claude", None)
+    if claude_patch is not None:
+        from . import claude_auth as _claude_auth
+        try:
+            SETTINGS["claude"] = _claude_auth.merge_update(SETTINGS.get("claude"), claude_patch)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.put("settings", "singleton", SETTINGS)

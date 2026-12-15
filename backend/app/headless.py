@@ -900,6 +900,7 @@ def preflight_main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", dest="as_json", action="store_true")
     args = ap.parse_args(argv)
     from . import auth
+    _quarantine_env()
     auth.configure_quiet()  # no API server here: no sign-in URL / token on the console
 
     if args.pentest:
@@ -936,9 +937,19 @@ def preflight_main(argv: list[str] | None = None) -> int:
     return 0 if summary["ready"] else 1
 
 
+def _quarantine_env() -> None:
+    """Headless entry points start no API server (whose lifespan does this): move credential-looking variables
+    (CLAUDE_CODE_OAUTH_TOKEN, API keys…) out of os.environ before any agent can be spawned; each runtime gets
+    back only its own via envguard.runtime_auth. Skipped under the unit tests (they monkeypatch env vars)."""
+    from . import auth, envguard
+    if not auth.testing():
+        envguard.quarantine()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     cfg = config_from_args(args)
+    _quarantine_env()
     try:
         result = asyncio.run(run_engagement(cfg))
     except KeyboardInterrupt:

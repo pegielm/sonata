@@ -346,6 +346,9 @@ def _secret_paths(collection: str, doc: dict) -> list[tuple[str, ...]]:
             for k in ("brave_api_key", "nvd_api_key", "searxng_url"):
                 if isinstance(r.get(k), str) and r[k]:
                     paths.append(("research", k))
+        c = doc.get("claude")  # the long-lived Claude token for Docker workers (claude_auth.py)
+        if isinstance(c, dict) and isinstance(c.get("oauth_token"), str) and c["oauth_token"]:
+            paths.append(("claude", "oauth_token"))
         return paths
     return []
 
