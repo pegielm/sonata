@@ -3,6 +3,7 @@ import type { Pentest, SandboxBackends, SandboxIsolation, TargetState, TargetSta
 import { loadSandboxBackends, loadTarget, restartTarget, startTarget, stopTarget, type PentestInput } from "../ws";
 import { useConfig } from "../store";
 import { AgentShells } from "./AgentShells";
+import { claudeDockerHint } from "../claudeToken";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
 import { Icon } from "./icons";
 import { Badge, Button, IconButton, Segmented, type Tone } from "./ui/Primitives";
@@ -274,6 +275,7 @@ export function RuntimeFields({
   errors = {},
   reveal,
   isolationExtra,
+  claudeSeats = true,
   children,
 }: {
   form: RuntimeForm;
@@ -281,6 +283,8 @@ export function RuntimeFields({
   errors?: RuntimeErrors;
   reveal?: { group: RuntimeGroup; n: number } | null;
   isolationExtra?: ReactNode;
+  /** The roster runs Claude seats (shows the Docker token hint when no token is set). */
+  claudeSeats?: boolean;
   children?: ReactNode;
 }) {
   const uid = useId();
@@ -327,6 +331,7 @@ export function RuntimeFields({
   const { settings } = useConfig();
   const dockerOpt = isolationOption(backends, "docker");
   const isWindows = backends?.host_os === "windows";
+  const claudeHint = claudeDockerHint(backends, settings.claude, claudeSeats);
 
   return (
     <div className="tg-groups">
@@ -540,6 +545,9 @@ export function RuntimeFields({
               isolation={backends?.isolation ?? null}
               onChange={(fullControl) => onChange({ fullControl })}
             />
+          )}
+          {form.sandbox === "docker" && claudeHint && (
+            <span className="field-hint" role={claudeHint.tone === "error" ? "alert" : "note"}>{claudeHint.text}</span>
           )}
           {form.sandbox === "docker" && isolationExtra}
           <ul className="tg-help tg-help-list">

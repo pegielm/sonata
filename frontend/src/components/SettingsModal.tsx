@@ -20,6 +20,7 @@ import {
 } from "../theme";
 import type { AppSettings, McpServer, McpTestResult, PipelinePreset, Provider } from "../types";
 import { AgentShells } from "./AgentShells";
+import { claudeTokenError, claudeTokenPatch } from "../claudeToken";
 import { autoWindowLines, parseContextWindow, readContextWindow } from "../contextWindow";
 import { THINKING_OPTIONS, acceptsReasoning, effortLabel, effortLevels, thinkingFrom, thinkingValue, type Thinking } from "../reasoning";
 import {
@@ -426,6 +427,8 @@ function ConnectionsTab() {
           </div>
         );
       })}
+
+      <ClaudeTokenSection />
 
       <div className="prov-add">
         <div className="field">
@@ -1317,6 +1320,87 @@ function NotificationsForm({ stored }: { stored: AppSettings["notify"] }) {
         </Button>
       </div>
     </>
+  );
+}
+
+const TOKEN_SOURCE_TEXT: Record<string, string> = {
+  env: "the CLAUDE_CODE_OAUTH_TOKEN environment variable (it takes precedence over a stored token)",
+  settings: "the token stored here",
+  file: "the file named by SONATA_CLAUDE_TOKEN_FILE",
+};
+
+/** The long-lived Claude token for Docker workers (backend/app/claude_auth.py). Write-only: the stored token is
+ * never shown, only whether one is set. Re-keyed on the stored state, so a save resets the form. */
+function ClaudeTokenSection() {
+  const { settings } = useConfig();
+  const stored = settings.claude ?? null;
+  return <ClaudeTokenForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function ClaudeTokenForm({ stored }: { stored: AppSettings["claude"] }) {
+  const uid = useId();
+  const [value, setValue] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const error = claudeTokenError(value);
+  const patch = claudeTokenPatch(value, remove);
+  const isSet = !!stored?.oauth_token_set;
+
+  async function save() {
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ claude: patch });
+    setSaving(false);
+    if (ok) toast(remove ? "Claude token removed" : "Claude token saved", "success");
+  }
+
+  return (
+    <div className="prov-add">
+      <div className="field">
+        <label htmlFor={`${uid}-claude-token`}>Claude long-lived token (for Docker workers)</label>
+        <input
+          id={`${uid}-claude-token`}
+          className="mono"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          disabled={remove}
+          placeholder={isSet ? "Stored (type to replace)" : "Paste the output of claude setup-token"}
+          aria-invalid={!!error}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        {error ? (
+          <span className="ui-field-hint error" role="alert">{error}</span>
+        ) : (
+          <span className="field-hint">
+            Claude workers in the Docker sandbox use this instead of your Claude login, which is no longer mounted
+            into containers (refreshing it there logs you out here). Create one with <code>claude setup-token</code>.
+            Stored encrypted; agents inside the container can read it. Host runs keep using your normal login.
+          </span>
+        )}
+        {stored?.token_source && (
+          <span className="field-hint" role="status">Docker workers use {TOKEN_SOURCE_TEXT[stored.token_source] ?? stored.token_source}.</span>
+        )}
+        {!stored?.token_source && stored?.api_key_set && (
+          <span className="field-hint" role="status">Docker workers use your Anthropic API key.</span>
+        )}
+        {stored?.token_file_warning && (
+          <span className="ui-field-hint error" role="alert">{stored.token_file_warning}</span>
+        )}
+        {isSet && (
+          <label className="ts-check">
+            <input type="checkbox" checked={remove} onChange={(e) => { setRemove(e.target.checked); setValue(""); }} />
+            Remove the stored token
+          </label>
+        )}
+      </div>
+      <div className="modal-form-actions">
+        <Button variant="primary" disabled={!patch || saving} onClick={() => void save()}>
+          {saving ? "Saving…" : remove ? "Remove token" : "Save token"}
+        </Button>
+      </div>
+    </div>
   );
 }
 

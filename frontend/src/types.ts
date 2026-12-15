@@ -431,6 +431,15 @@ export interface AppSettings {
   enabled_shells?: string[] | null; // the shells in effect (resolved: what "auto" expands to)
   notify?: NotifySettings | null; // operator webhook (backend/app/notify.py); the URL itself is never returned
   research?: ResearchSettings | null; // research tools (backend/app/research.py); keys are never returned
+  claude?: ClaudeSettings | null; // Docker-worker auth (backend/app/claude_auth.py); the token is never returned
+}
+
+/** GET /api/settings `claude`: whether a long-lived token for Docker workers is stored (never the token). */
+export interface ClaudeSettings {
+  oauth_token_set: boolean; // a token is stored in sonata's secret store
+  token_source?: "env" | "settings" | "file" | null; // where the token Docker workers would use comes from
+  api_key_set?: boolean; // an Anthropic API key is configured instead
+  token_file_warning?: string | null; // SONATA_CLAUDE_TOKEN_FILE missing / readable by other users
 }
 
 export type SearchProvider = "duckduckgo" | "brave" | "searxng";
@@ -806,6 +815,11 @@ export interface SandboxBackends {
   container_cli?: string;
   backends: SandboxBackend[];
   isolation?: SandboxIsolation; // absent on an older backend
+  // How sandboxed Claude workers authenticate (never the token itself); absent on an older backend.
+  claude_token_set?: boolean;
+  claude_api_key_set?: boolean;
+  claude_token_source?: "env" | "settings" | "file" | null;
+  claude_mount_opt_in?: boolean;
 }
 
 // ---- Sandbox status (GET /api/pentests/{pid}/sandbox) ----

@@ -586,6 +586,7 @@ export async function saveSettings(settings: {
   agent_shells?: string[];
   notify?: NotifyPatch;
   research?: ResearchPatch;
+  claude?: ClaudeTokenPatch;
 }) {
   try {
     const res = await api("/api/settings", {
@@ -1598,6 +1599,7 @@ export const restartTarget = (pentestId: string) => targetAction(pentestId, "res
 import { asTrafficItem, type ReplayResult, type TrafficDetail, type TrafficItem } from "./traffic";
 import type { NotifyPatch } from "./notifySettings";
 import type { ResearchPatch } from "./researchSettings";
+import type { ClaudeTokenPatch } from "./claudeToken";
 
 // ---- Usage, coverage, autonomy, sandbox status, lessons, retest ----
 import type {
