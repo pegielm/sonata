@@ -380,6 +380,10 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
                 oos_r = ca.scope_escalation(scan.endpoints, pentest) or oos_r or "out-of-scope destination"
         if base is not None:
             return _with_scope(base, oos_r)
+        lc = ca.local_copy_reason(cmd, pentest)
+        if lc:  # a local copy of the target: never auto-approved as a clean command (the human / a denial decides)
+            return _with_scope(pv("review", "starts a local copy of the target application", "local-target-copy",
+                                  (lc,)), oos_r)
         if oos_r:
             return pv("risky", "out-of-scope host/port", "out-of-scope", (oos_r,), out_of_scope=True,
                       action_tier="safe", action_why="command policy clean")

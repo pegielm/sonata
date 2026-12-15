@@ -47,6 +47,7 @@ SCOPE_RULE_IDS = ("scope-out-of-scope", "scope-port-unknown", "scope-unknown-des
 # silently drops an operator's allow-list entry, so add new ids rather than renaming old ones.
 _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, rid in (
     # --- unparseable / dynamic --------------------------------------------------------------------
+    (r"starts a local copy of the target application", "local-target-copy"),
     (r"nesting too deep", "parse-nesting-too-deep"),
     (r"classifier error", "parse-classifier-error"),
     (r"nul bytes", "parse-nul-bytes"),
@@ -1435,3 +1436,35 @@ def classify_cmd(command: str) -> Verdict:
     from . import windows_policy as _wp
 
     return _run(lambda c, acc: _wp.classify_cmd_into(c, acc, 0), command)
+
+
+# --------------------------------------------------------------------------------------------------
+# Starting a local copy of a web application (not a harm to the operator's box — a WASTE): validators kept
+# launching the target's own app (`python app.py`, `flask run --port 5055`) to "prove" findings, then were denied
+# by scope for its loopback port 6+ times each. The gate (claude_adapter._escalation_reason) adds a clause for
+# this only when the engagement HAS an in-scope target and is not a CTF; this helper only recognizes the launch.
+# --------------------------------------------------------------------------------------------------
+LOCAL_APP_RULE_ID = "local-target-copy"
+_LOCAL_APP_SERVER = re.compile(
+    r"(?:^|[\s;&|(`'\"])(?:"
+    r"(?:\S*[\\/])?python[0-9.]*(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*-m\s+flask\b[^;&|\n]*\brun\b|"
+    r"(?<![\w-]\s)(?<![\w-])(?:\S*[\\/])?flask\s+(?:--app\s+\S+\s+)?run\b(?!\.)|"
+    r"(?:\S*[\\/])?python[0-9.]*(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*(?:\S*[\\/])?(?:app|server|main|wsgi|run|application)"
+    r"\.py\b(?!\s+(?:-h|--help|--version)\b)|"
+    r"(?:\S*[\\/])?python[0-9.]*(?:\.exe)?\s+(?:\S*[\\/])?manage\.py\s+runserver\b|"
+    r"(?:\S*[\\/])?(?:uvicorn|gunicorn|hypercorn|daphne|waitress-serve)\s|"
+    r"\bphp\s+-S\s|\b(?:bin/)?rails\s+s(?:erver)?\b|\bnpm\s+(?:start|run\s+(?:dev|start|serve))\b|"
+    r"\bnode\s+(?:\S*[\\/])?(?:server|app|index)\.js\b)", re.I)
+
+
+def local_app_launch(command: str | None) -> str:
+    """The web-app server launch in a shell command (`python app.py`, `flask run`, `uvicorn …`, `npm start`, …),
+    or ''. Heredoc bodies / inline scripts should be stripped by the caller (script_scan.shell_texts)."""
+    m = _LOCAL_APP_SERVER.search(str(command or ""))
+    return m.group(0).strip(" ;&|(`'\"") if m else ""
+
+
+LOCAL_COPY_HINT = (
+    "Do NOT start or run a local copy of the target application (python app.py, flask run, a copied app on "
+    "another port): it is not the target, its loopback port is out of scope, and its output is not evidence. "
+    "Validate against the in-scope target, or record the finding as needs-info with what would prove it.")

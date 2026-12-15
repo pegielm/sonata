@@ -1836,7 +1836,7 @@ class OpenAIAgent:
                 return f"(interrupted by operator)\n{model_out}"
             if timed_out:
                 return (f"ERROR: command timed out after {timeout}s and was killed. If you were starting "
-                        "a server, background it: `nohup python app.py >server.log 2>&1 & sleep 2` then curl it, "
+                        "a server, background it: `nohup <server cmd> >server.log 2>&1 & sleep 2` then curl it, "
                         f"then `kill %1`. For a legitimately slow command pass a larger timeout (max "
                         f"{_SHELL_TIMEOUT_MAX}).\n{model_out}")
             if oversized:

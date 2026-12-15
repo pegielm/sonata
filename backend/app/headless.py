@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 import sys
 import time
@@ -43,6 +44,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import autonomy as _autonomy
+from . import command_policy as _cp
 from . import ratelimit as _ratelimit
 from . import refusal as _refusal
 
@@ -180,8 +182,29 @@ class _Logger:
             pass
 
 
-async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | None = None) -> None:
-    """Answer a pending human gate (permission_request / ask_user) via the broker, per the shared policy."""
+_LOOPBACK_IN_REASON = re.compile(r"\b(?:127(?:\.\d{1,3}){3}|localhost|0\.0\.0\.0|\[?::1\]?)(?::\d+)?\b", re.I)
+
+
+def deny_message(v, *, launched_local_app: bool = False) -> str:
+    """The text a DENIED agent reads: why (the policy verdict), plus — when it tried to run, or reach, a local copy
+    of the target (a loopback destination after it launched a local app server) — not to run local copies."""
+    msg = f"no operator present (--approve policy): {v.why}"
+    reasons = "; ".join(v.reasons or ())
+    if reasons:
+        msg += f" ({_clip(reasons, 300)})"
+    from . import command_policy as _cp
+
+    local = v.category == _cp.LOCAL_APP_RULE_ID or (
+        launched_local_app and v.category in ("out-of-scope", "port-unknown", "unknown-destination")
+        and bool(_LOOPBACK_IN_REASON.search(reasons + " " + v.why)))
+    return msg + (". " + _cp.LOCAL_COPY_HINT if local else "")
+
+
+async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | None = None, *,
+                        launched_local_app: bool = False) -> None:
+    """Answer a pending human gate (permission_request / ask_user) via the broker, per the shared policy.
+    `launched_local_app`: this session earlier ran a local web-app server (a copy of the target) — a denial of
+    a loopback destination then tells it explicitly not to run local copies."""
     from .permissions import broker
 
     rid = ev.get("request_id")
@@ -203,7 +226,8 @@ async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | Non
     v = _autonomy.classify_permission(ev.get("tool") or "", ev.get("input") or {}, ev.get("reason"), pentest,
                                       in_container=_sbx.full_control_session(ev.get("session_id")))
     allow = _autonomy.decide_permission(v, gp).action == "approve"
-    broker.resolve(rid, {"allow": allow, "message": None if allow else "no operator present (--approve policy)"})
+    broker.resolve(rid, {"allow": allow, "message": None if allow else deny_message(
+        v, launched_local_app=launched_local_app)})
     verb = "APPROVED" if allow else "DENIED"
     log(f"gate[{ev.get('session_id','?')[:6]}] {verb}: {ev.get('tool','?')} ({_clip(ev.get('reason') or '', 240)})")
 
@@ -412,6 +436,10 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
             if str(verdict).lower() in ("verified",) and flag:
                 flags.append(str(flag))
             _work()
+        elif kind == "tool_call":
+            inp = ev.get("input") if isinstance(ev.get("input"), dict) else {}
+            if _cp.local_app_launch(str(inp.get("command") or "")):
+                sessions.setdefault(sid, {})["local_app"] = True  # it started (or tried) a local app server
         elif kind == "usage":
             usage[sid] = {"in_tokens": ev.get("in_tokens", 0), "out_tokens": ev.get("out_tokens", 0),
                           "context_tokens": ev.get("context_tokens", 0)}
@@ -434,7 +462,11 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
             errors.append(msg)
             log(f"ERROR[{sid[:6]}] {msg[:160]}")
         elif kind in ("ask_user", "permission_request"):
-            await _resolve_gate(ev, cfg.approve, log, pentest)
+            inp = ev.get("input") if isinstance(ev.get("input"), dict) else {}
+            if kind == "permission_request" and _cp.local_app_launch(str(inp.get("command") or "")):
+                sessions.setdefault(sid, {})["local_app"] = True
+            await _resolve_gate(ev, cfg.approve, log, pentest,
+                                launched_local_app=bool((sessions.get(sid) or {}).get("local_app")))
             _work()
 
     # 4b. managed target (--target-start-cmd): start it BEFORE the first stage — recon / code-analysis have no

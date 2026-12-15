@@ -255,7 +255,17 @@ def test_validator_uses_the_managed_target_before_starting_its_own():
     # that starts its own copy first collides with it (port in use) or tests a different instance.
     p = ROLES["validator"].prompt
     assert "ensure_running=true" in p
-    assert p.index("target_status") < p.index("nohup"), "target_status must come before the self-start recipe"
+    # Validators kept starting their own copy (python app.py / flask run on 127.0.0.1:5055) and were denied
+    # by scope 6+ times each: there is no self-start recipe any more, only the rule against it.
+    assert "nohup python app.py" not in p
+    assert "NEVER START A LOCAL COPY OF THE TARGET" in p and "OUT OF SCOPE" in p
+
+
+def test_no_prompt_tells_agents_to_run_a_local_copy_of_the_target():
+    from app.prompts import OPERATIONAL_SAFETY
+
+    assert "TEST LOCALLY FIRST" not in OPERATIONAL_SAFETY
+    assert "NEVER start or run a local copy of the target application" in OPERATIONAL_SAFETY
 
 
 def test_planner_hands_every_plan_to_a_researcher():

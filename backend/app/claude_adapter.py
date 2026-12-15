@@ -222,6 +222,25 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
     return None
 
 
+def local_copy_reason(cmd: str, doc: dict | None) -> str | None:
+    """The gate clause for a shell command that starts a local copy of a web app (`python app.py`, `flask run`,
+    …) in a pentest / bug-bounty engagement that HAS an in-scope target — validators kept proving findings on a
+    copy of the target on a loopback port (out of scope, denied, not evidence). None otherwise (no target: a
+    pure white-box review; CTF: running the given challenge locally is normal)."""
+    if not doc or str(doc.get("mode") or "pentest") == "ctf" or not cmd:
+        return None
+    from . import finding_gate as _fg
+    from . import script_scan as _ss
+
+    if not _fg.engagement_targets(doc):
+        return None
+    hit = _cp.local_app_launch("\n".join(_ss.shell_texts(cmd)))
+    if not hit:
+        return None
+    return (f"starts a local copy of the target application ({hit[:60]}) instead of using the in-scope target "
+            f"[rule:{_cp.LOCAL_APP_RULE_ID}]")
+
+
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
                        pentest_id: str | None = None, shell: str | None = None,
                        cwd: str | None = None, in_container: bool = False) -> str | None:
@@ -267,6 +286,9 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
             from . import full_control as _fc
             policy, _relaxed = _fc.split_reasons(policy, cmd)
         reasons.extend((0, r) for r in policy)
+        lc = local_copy_reason(cmd, doc)
+        if lc:
+            reasons.append((3, lc))
         if _legacy_hit(_SCAN_RE, shell_txt):
             reasons.append((4, "runs an active scan / fuzz / brute-force tool"))
         scan = _ss.scan_command(cmd)

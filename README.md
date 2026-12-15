@@ -861,6 +861,11 @@ not look containerized. Agents are also told that post-exploitation of the machi
 (privilege escalation, `docker`/`sudo` abuse, credential harvesting, persistence, pivoting) needs your
 explicit approval, and unattended runs refuse such requests unless you pre-authorized them.
 
+Agents are told never to start a local copy of an in-scope target to prove a finding (`python app.py`,
+`flask run` on another port): it is not the target, and its loopback port is out of scope. In a pentest or
+bug-bounty engagement with a target, such a launch escalates (rule `local-target-copy`) instead of being
+auto-approved, and a headless denial tells the agent why.
+
 ### Guided setup
 
 The setup agent may propose the managed-target command (`target_start_cmd`, `target_stop_cmd`,
