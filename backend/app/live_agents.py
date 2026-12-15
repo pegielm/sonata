@@ -221,6 +221,11 @@ def cleanup_session(session_id: str) -> None:
     """Drop a session's pause bookkeeping when its run loop ends (so the sets/events don't leak)."""
     _PAUSED.discard(session_id)
     _RESUME_EVTS.pop(session_id, None)
+    try:  # the session's shell no longer runs anywhere: drop its full-control (in-container) registration
+        from . import sandbox as _sbx
+        _sbx.set_full_control_session(session_id, False)
+    except Exception:
+        pass
     try:  # drop the per-session model-dedup so a revived session re-announces its model
         from . import claude_adapter
         claude_adapter.forget_session(session_id)
@@ -407,8 +412,15 @@ class LiveAgent:
         try:
             from .claude_sandbox import transport_for  # Docker sandbox: CLI inside the pentest container (or None)
 
-            async with ClaudeSDKClient(options=self.options,
-                                       transport=transport_for(self.options, self.pentest_id)) as client:
+            transport = transport_for(self.options, self.pentest_id)
+            # Full-control sandbox: this session's Bash runs as root in the disposable container → the approval
+            # gate relaxes in-container-only clauses for it (app.full_control). Decided HERE, where the transport
+            # (host vs container) is chosen, so the gate can never relax a command that runs on the host.
+            from . import sandbox as _sbx
+            _sbx.set_full_control_session(
+                self.session_id, transport is not None
+                and bool(getattr(getattr(getattr(transport, "_plan", None), "executor", None), "full_control", False)))
+            async with ClaudeSDKClient(options=self.options, transport=transport) as client:
                 self.client = client
                 # Track the SDK's CLI subprocess (the SDK runs Bash itself): on stop its whole job/tree dies.
                 from . import proc_tracker

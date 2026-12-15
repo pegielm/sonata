@@ -884,18 +884,46 @@ def check_orchestrator(pentest: dict) -> list[dict]:
 # ==================================================================================================
 # ISOLATION
 # ==================================================================================================
-def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | None = None) -> list[dict]:
+def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | None = None,
+                    isolation: Callable[[], dict] | None = None) -> list[dict]:
     from . import autonomy as _au
     from . import sandbox as _sandbox
     out: list[dict] = []
     docker_available = docker_available or _sandbox.available
     sandbox_on = (pentest.get("sandbox") or "off") == "docker"
+    if pentest.get("sandbox_full_control") and not sandbox_on:
+        out.append(_check("isolation.full_control_no_docker", "info", "isolation", "Full control has no effect",
+                          "sandbox_full_control only applies to the Docker sandbox; with sandbox=off agents run on "
+                          "the host as your user and every approval gate applies.", field="sandbox_full_control"))
     if sandbox_on:
-        if not docker_available():
+        docker_ok = docker_available()
+        if not docker_ok:
             out.append(_check("isolation.docker_unavailable", "error", "isolation", "Docker not available",
                               "sandbox=docker, but Docker is not reachable (CLI missing or daemon down) — "
                               "sandboxed commands would be refused (fail closed). Start Docker, or turn the "
                               "sandbox off.", field="sandbox", fix=_fix("Turn the sandbox off", {"sandbox": "off"})))
+        if pentest.get("sandbox_full_control"):
+            if (pentest.get("sandbox_network") or "bridge") == "host":
+                out.append(_check("isolation.full_control_host_network", "error", "isolation",
+                                  "Full control cannot use the host network",
+                                  "sandbox_full_control runs agents as root in the container; sharing the host's "
+                                  "network namespace would expose every host-local service to them, so the "
+                                  "container is refused. Use the bridge network.", field="sandbox_network",
+                                  fix=_fix("Use the bridge network", {"sandbox_network": "bridge"})))
+            iso = (isolation or _sandbox.isolation_info)() if docker_ok else {}
+            lvl = str(iso.get("full_control_level") or iso.get("level") or "unknown")
+            if lvl == "standard":
+                out.append(_check("isolation.full_control_standard", "warn", "isolation",
+                                  "Full control on a standard Docker engine", _sandbox.FULL_CONTROL_STANDARD_WARNING,
+                                  field="sandbox_full_control"))
+            elif lvl in ("gvisor", "rootless", "userns"):
+                out.append(_check("isolation.full_control_level", "info", "isolation",
+                                  f"Full control isolation: {_sandbox.ISOLATION_LABELS.get(lvl, lvl)}",
+                                  "Agents run as root inside the container"
+                                  + (" under gVisor (runtime runsc): their syscalls never reach the host kernel."
+                                     if lvl == "gvisor" else
+                                     "; container root maps to an unprivileged user on the host."),
+                                  field="sandbox_full_control"))
         if not pentest.get("sandbox_strict"):
             # Native-runtime workers may fall back to the host when not containerizable.
             if any(rt in ("claude", "copilot", "codex", "cursor") for rt in _roster_runtimes(pentest)):

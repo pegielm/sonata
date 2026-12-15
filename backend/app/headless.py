@@ -78,6 +78,9 @@ class EngageConfig:
     sandbox_image: str | None = None
     sandbox_network: str = "bridge"
     sandbox_strict: bool = False
+    # Full control inside the container (sandbox.py FULL CONTROL): agents run as root in the docker sandbox and
+    # in-container-only approval clauses relax (app.full_control). Requires sandbox="docker".
+    sandbox_full_control: bool = False
     preset: str | None = None
     runtime: str = "claude"
     model: str | None = None
@@ -187,7 +190,9 @@ async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | Non
         log(f"ask_user[{ev.get('session_id','?')[:6]}] -> autonomous answer")
         return
     # permission_request
-    v = _autonomy.classify_permission(ev.get("tool") or "", ev.get("input") or {}, ev.get("reason"), pentest)
+    from . import sandbox as _sbx
+    v = _autonomy.classify_permission(ev.get("tool") or "", ev.get("input") or {}, ev.get("reason"), pentest,
+                                      in_container=_sbx.full_control_session(ev.get("session_id")))
     allow = _autonomy.decide_permission(v, gp).action == "approve"
     broker.resolve(rid, {"allow": allow, "message": None if allow else "no operator present (--approve policy)"})
     verb = "APPROVED" if allow else "DENIED"
@@ -262,6 +267,13 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
 
     if cfg.approve == "all":
         log("!!! --approve all: EVERY permission request will be auto-approved (destructive actions included) !!!")
+    if cfg.sandbox_full_control:
+        if cfg.sandbox != "docker":
+            log("warning: --sandbox-full-control has no effect without --sandbox docker")
+        else:
+            log("!!! --sandbox-full-control: agents run as ROOT inside the Docker container (can install tools); "
+                "in-container commands are auto-approved - scope, self-guard and host-credential gates still "
+                "apply !!!")
 
     # 1. create the pentest in shared state (+ persist, so state/overseer lookups resolve by id).
     pid = uuid.uuid4().hex[:12]
@@ -273,6 +285,7 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         "target_cwd": cfg.target_cwd,
         "sandbox": cfg.sandbox, "sandbox_image": cfg.sandbox_image,
         "sandbox_network": cfg.sandbox_network, "sandbox_strict": bool(cfg.sandbox_strict),
+        "sandbox_full_control": bool(cfg.sandbox_full_control),
         "token_budget": cfg.token_budget, "agent_token_budget": cfg.agent_token_budget,
         "orchestrator_mode": bool(cfg.orchestrator_mode),
         "orchestrator_decision_timeout_s": cfg.orchestrator_decision_timeout_s,
@@ -767,6 +780,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     choices=["bridge", "none", "host"], help="container network for --sandbox docker")
     ap.add_argument("--sandbox-strict", dest="sandbox_strict", action="store_true",
                     help="refuse workers that cannot run in the container instead of running them on the host")
+    ap.add_argument("--sandbox-full-control", dest="sandbox_full_control", action="store_true",
+                    help="with --sandbox docker: agents run as ROOT inside the container and may install tools; "
+                         "in-container commands are auto-approved (scope / self-guard / host-credential gates "
+                         "stay). Lowers safety — see the README")
     ap.add_argument("--out", help="output directory (default ./sonata-run-<timestamp>/)")
     ap.add_argument("--fail-on", dest="fail_on", choices=list(_SEV_RANK),
                     help="exit 2 when a finding at/above this severity lands")
@@ -819,6 +836,7 @@ def config_from_args(args: argparse.Namespace) -> EngageConfig:
         sandbox=getattr(args, "sandbox", "off") or "off", sandbox_image=getattr(args, "sandbox_image", None),
         sandbox_network=getattr(args, "sandbox_network", "bridge") or "bridge",
         sandbox_strict=bool(getattr(args, "sandbox_strict", False)),
+        sandbox_full_control=bool(getattr(args, "sandbox_full_control", False)),
         fail_on=args.fail_on, as_json=args.as_json, keep_running=args.keep_running,
         force=getattr(args, "force", False),
         quiescence_seconds=args.quiescence_seconds,
@@ -851,6 +869,7 @@ def preflight_main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sandbox-image", dest="sandbox_image")
     ap.add_argument("--sandbox-network", dest="sandbox_network", default="bridge", choices=["bridge", "none", "host"])
     ap.add_argument("--sandbox-strict", dest="sandbox_strict", action="store_true")
+    ap.add_argument("--sandbox-full-control", dest="sandbox_full_control", action="store_true")
     ap.add_argument("--probe", action="store_true", help="contact each in-scope target once (consent implied)")
     ap.add_argument("--json", dest="as_json", action="store_true")
     args = ap.parse_args(argv)
@@ -877,7 +896,8 @@ def preflight_main(argv: list[str] | None = None) -> int:
                    "targets": cfg.targets, "working_dir": cfg.working_dir, "scope": cfg.scope,
                    "flag_format": cfg.flag_format, "autonomy": cfg.autonomy, "agents": roster,
                    "sandbox": args.sandbox, "sandbox_image": args.sandbox_image,
-                   "sandbox_network": args.sandbox_network, "sandbox_strict": bool(args.sandbox_strict)}
+                   "sandbox_network": args.sandbox_network, "sandbox_strict": bool(args.sandbox_strict),
+                   "sandbox_full_control": bool(args.sandbox_full_control)}
     checks = asyncio.run(preflight.run(pentest, probe=args.probe))
     summary = preflight.summary(checks)
     if args.as_json:

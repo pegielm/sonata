@@ -224,7 +224,7 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
 
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
                        pentest_id: str | None = None, shell: str | None = None,
-                       cwd: str | None = None) -> str | None:
+                       cwd: str | None = None, in_container: bool = False) -> str | None:
     """Return a human-readable reason to pause, or None to auto-allow. The shared gate for every runtime.
 
     Shell: escalates when EITHER `command_policy.classify` OR the legacy regexes say so (operator-facing
@@ -234,7 +234,12 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
     pentest's defined scope (`pentest` dict, or looked up live by `pentest_id`), or when a command's destination
     cannot be determined and it names no in-scope host. Non-GET `http_request` calls always escalate here
     (supervised = the human decides); `autonomy.classify_permission` auto-approves in-scope writes for
-    assisted / autonomous. Reasons: one short clause each, most important first, no duplicates."""
+    assisted / autonomous. Reasons: one short clause each, most important first, no duplicates.
+
+    `in_container` (set by the adapter ONLY when this shell runs in a FULL-CONTROL Docker sandbox): the
+    command-policy / legacy clauses that only matter on the operator's machine are dropped (app.full_control —
+    package installs, privilege/persistence/system changes, deletes outside /workspace, …). Scope, unknown
+    destinations, active scans, host-credential rules, network-exfil and unparseable/obfuscated clauses stay."""
     from . import script_scan as _ss
 
     cmd = ""
@@ -248,15 +253,20 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
         # judges it correctly. Defaults to the classifier's own host-shell inference when unset.
         v = _cp.classify(cmd, shell=shell) if shell else _cp.classify(cmd)
         shell_txt = "\n".join(_ss.shell_texts(cmd))  # heredoc bodies of python & co. are not shell text
+        policy: list[str] = []
         if v.escalate:
-            reasons.extend((0, r) for r in (v.reasons or ["a command the policy could not clear"]))
+            policy = list(v.reasons or ["a command the policy could not clear"])
         else:  # legacy patterns the classifier did not flag — kept so no old escalation is lost
             if _SUDO_RE.search(shell_txt):
-                reasons.append((0, "needs elevated privileges (sudo / admin)"))
+                policy.append("needs elevated privileges (sudo / admin)")
             if _legacy_hit(_DESTRUCTIVE_RE, shell_txt):
-                reasons.append((0, "a destructive / irreversible command"))
+                policy.append("a destructive / irreversible command")
             if _ADMIN_RE.search(shell_txt):
-                reasons.append((0, "a privileged system change"))
+                policy.append("a privileged system change")
+        if in_container and policy:
+            from . import full_control as _fc
+            policy, _relaxed = _fc.split_reasons(policy, cmd)
+        reasons.extend((0, r) for r in policy)
         if _legacy_hit(_SCAN_RE, shell_txt):
             reasons.append((4, "runs an active scan / fuzz / brute-force tool"))
         scan = _ss.scan_command(cmd)
@@ -1077,8 +1087,16 @@ def build_options(
         if hard:  # never asked, never auto-approved (not even in _AUTO_APPROVE sessions)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": f"REFUSED: {hard}"}}
+        # Full-control Docker sandbox: this session's CLI (and so its Bash tool) runs as root INSIDE the
+        # disposable container — registered by live_agents when the sandboxed transport was built, never
+        # inferred from the tool input. In-container-only policy clauses are then relaxed (app.full_control);
+        # scope / self-guard / host-credential gates are not. The container's shell is bash.
+        from . import sandbox as _sbx
+        _in_box = tool_name == "Bash" and _sbx.full_control_session(session_id)
         reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd,
-                                    shell=_operator_shell.classify_shell_arg(_shell) if _shell else None)
+                                    shell=("bash" if _in_box else
+                                           _operator_shell.classify_shell_arg(_shell) if _shell else None),
+                                    in_container=_in_box)
         if not reason or session_id in _AUTO_APPROVE:
             # Explicit allow (not `{}`): agents run whatever they need freely; we escalate ONLY on
             # sudo/admin/destructive. Returning `{}` would defer to the CLI's own heuristics, which

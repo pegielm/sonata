@@ -9,6 +9,10 @@
   POST /api/pentests/{pid}/sandbox/stop[?force=true]
        stop + remove the container; 409 while agents of this pentest are running unless force=true
        (a forced stop leaves containerized workers without their container — their next command fails closed).
+  POST /api/pentests/{pid}/sandbox/snapshot
+       operator action: `docker commit` the running container (tools the agents installed in full-control mode
+       included) to the image `sonata-worker-<pid>`, usable as another pentest's sandbox_image. 409 when the
+       container is not running.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ def status_sync(pentest: dict, pid: str) -> dict:
     return {
         "mode": sandbox.mode_of(pentest),
         "strict": sandbox.strict(pentest),
+        "full_control": sandbox.full_control(pentest),
         "available": bool(ok),
         "reason": "" if ok else sandbox.unavailable_reason(),
         "container": container,
@@ -74,3 +79,21 @@ async def sandbox_stop(pid: str, force: bool = False) -> dict:
         return {"stopped": False, "reason": sandbox.unavailable_reason()}
     ok = await asyncio.to_thread(sandbox.stop_sync, p, pid)
     return {"stopped": bool(ok), "reason": "" if ok else "docker rm -f failed (or no such container)"}
+
+
+@router.post("/api/pentests/{pid}/sandbox/snapshot")
+async def sandbox_snapshot(pid: str) -> dict:
+    p = _require(pid)
+    if not sandbox.enabled(p):
+        raise HTTPException(status_code=409, detail="this pentest does not use the Docker sandbox")
+    if not sandbox.available():
+        raise HTTPException(status_code=409, detail=sandbox.unavailable_reason())
+    ex = sandbox.status_executor(p, pid)
+    st = await asyncio.to_thread(ex.status)
+    if st.get("state") != "running":
+        raise HTTPException(status_code=409, detail=f"the sandbox container {ex.name} is not running")
+    try:
+        image = await asyncio.to_thread(ex.snapshot)
+    except sandbox.SandboxError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"image": image, "container": ex.name}

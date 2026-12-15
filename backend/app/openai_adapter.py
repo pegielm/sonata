@@ -1686,8 +1686,13 @@ class OpenAIAgent:
             hard = hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd)
             if hard:  # never asked, never auto-approved
                 return f"REFUSED: {hard}"
+            # Full-control sandbox: run_shell executes as root INSIDE the disposable container (ex0 IS the
+            # executor that runs it, below) → in-container-only clauses relax (app.full_control); scope,
+            # self-guard and host-credential clauses do not.
+            in_box = bool(getattr(ex0, "full_control", False))
+            _sandbox.set_full_control_session(self.session_id, in_box)
             reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
-                                        shell=_operator_shell.classify_shell_arg(shell_kind))
+                                        shell=_operator_shell.classify_shell_arg(shell_kind), in_container=in_box)
             if reason and self.session_id not in _AUTO_APPROVE:
                 decision = await self._approval(label, {"command": cmd, "shell": shell_kind}, reason)
                 if not decision.get("allow"):
@@ -1701,7 +1706,7 @@ class OpenAIAgent:
             out_path = Path(tempfile.gettempdir()) / f"agentsh-{uuid.uuid4().hex}.log"
             # WHERE it runs: the host (LocalExecutor — the default, unchanged) or this pentest's opt-in Docker
             # sandbox (fails closed: a SandboxError means the command was NOT run anywhere).
-            ex = _sandbox.executor_for(self.pentest_id)
+            ex = ex0  # the executor the gate judged (a settings change mid-call must not switch it)
 
             params = _operator_shell.spawn_params(shell_kind)
 

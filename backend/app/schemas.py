@@ -48,6 +48,9 @@ class PentestBody(BaseModel):
     sandbox_strict: bool = Field(default=False, description="Refuse (not host-fallback) workers that can't be "
                                  "containerized.")
     sandbox_readonly_root: bool | None = Field(default=None, description="Read-only container root + tmpfs.")
+    sandbox_full_control: bool = Field(default=False, description="Docker only, LOWERS safety: agents run as "
+                                       "root inside the container and may install tools; in-container commands "
+                                       "are auto-approved (scope / self-guard / host-credential gates stay).")
     target_start_cmd: str | None = Field(default=None, description="Managed target: foreground start command.")
     target_stop_cmd: str | None = Field(default=None, description="Managed target: stop command (optional).")
     target_cwd: str | None = Field(default=None, description="Working dir for the start command.")

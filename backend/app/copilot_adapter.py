@@ -444,6 +444,8 @@ class CopilotAgent:
             # the SDK spawns [path, *args, --headless, …, --stdio]). SandboxError (strict refusal / Docker
             # missing) is reported below and nothing runs on the host (fail closed).
             self._sbx = _sandbox.cli_plan_for(self.pentest_id, "copilot", self.cwd)
+            _sandbox.set_full_control_session(self.session_id, bool(self._sbx is not None
+                                                                    and self._sbx.executor.full_control))
             _cp_env = _envguard.runtime_env("copilot")  # scrubbed env + only Copilot's own GitHub token
             if self._sbx is not None:
                 from copilot import RuntimeConnection
@@ -661,7 +663,13 @@ class CopilotAgent:
             return _deny(f"REFUSED: {hard}")
         if cmd:
             tool = "Bash"
-            reason, inp = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id), {"command": cmd}
+            # Full-control sandbox: the Copilot CLI (and its shell) runs as root inside the disposable container
+            # → in-container-only clauses relax (app.full_control); scope / self-guard / credentials do not.
+            sbx = getattr(self, "_sbx", None)
+            in_box = bool(sbx is not None and getattr(getattr(sbx, "executor", None), "full_control", False))
+            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
+                                        **({"shell": "bash", "in_container": True} if in_box else {}))
+            inp = {"command": cmd}
         elif url:
             tool = "WebFetch"
             reason, inp = _escalation_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id), {"url": url}

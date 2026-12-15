@@ -325,6 +325,10 @@ def _weakenings(pentest: dict, patch: dict) -> list[str]:
     for k in ("sandbox_strict", "sandbox_readonly_root"):
         if changed(k) and pentest.get(k) and not patch[k]:
             out.append(f"{k}: on -> off")
+    # Full control (agents run as ROOT in the container, in-container approvals relaxed) LOWERS safety.
+    if changed("sandbox_full_control") and patch["sandbox_full_control"] and not pentest.get("sandbox_full_control"):
+        out.append("sandbox_full_control: off -> ON (agents run as root inside the Docker container and may "
+                   "install tools; in-container commands are auto-approved)")
     if changed("autonomy") and _AUTONOMY_RANK.get(patch["autonomy"], 2) > _AUTONOMY_RANK.get(pentest.get("autonomy"), 0):
         out.append(f"autonomy: {pentest.get('autonomy') or 'supervised'} -> {patch['autonomy']}")
     for k in ("auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions"):

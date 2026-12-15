@@ -323,7 +323,8 @@ def headless_policy(approve: str, p: dict | None = None) -> GatePolicy:
     return GatePolicy(level="assisted", no_human=True, deny_all=True, instructions=instr)
 
 
-def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest: dict | None = None) -> PermVerdict:
+def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest: dict | None = None, *,
+                        in_container: bool = False) -> PermVerdict:
     """Re-derive WHY a request escalated from the request itself (tool + input) plus the gate's reason text, and
     return a structured decision (see `PermVerdict`).
 
@@ -340,7 +341,11 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
     out-of-scope destination sets ``out_of_scope`` (overall tier 'risky') and ``action_tier`` keeps the action's
     own tier, so `decide_permission` can require each toggle for its own dimension. For an HTTP tool the
     out-of-scope toggle covers every method (``action_tier`` 'safe') unless ``http_write_policy: always-ask``
-    marks a write ``never_auto``."""
+    marks a write ``never_auto``.
+
+    `in_container`: the shell runs in a FULL-CONTROL Docker sandbox (``sandbox.full_control_session`` — set by
+    the adapter, never by the request): the action dimension ignores the in-container-only policy clauses
+    (app.full_control), exactly as the gate did; the destination dimension is judged unchanged."""
     from . import command_policy as cp
     from . import scope as _scope
     from . import claude_adapter as ca
@@ -358,7 +363,7 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         if not cmd.strip():
             v0 = pv("review", "no command text to classify", "unknown", ("no command text to classify",))
             return _with_scope(v0, reason[:200] if gate_oos else "")
-        base, scan_text = _shell_action(tool, cmd)
+        base, scan_text = _shell_action(tool, cmd, in_container=in_container)
         scan = ss.scan_command(scan_text)
         oos_r = reason[:200] if gate_oos else ""
         chk = None
@@ -460,7 +465,7 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
     return pv("review", why, "unknown", (why,))
 
 
-def _shell_action(tool: str, cmd: str) -> tuple[PermVerdict | None, str]:
+def _shell_action(tool: str, cmd: str, *, in_container: bool = False) -> tuple[PermVerdict | None, str]:
     """The ACTION dimension of a shell request: a non-safe verdict (or None) + the text the scope scan reads.
     `run_powershell` is judged as PowerShell — exactly what the gate judged (openai_adapter wraps it as
     ``powershell -Command <cmd>``, which command_policy routes to its PowerShell classifier)."""
@@ -474,10 +479,24 @@ def _shell_action(tool: str, cmd: str) -> tuple[PermVerdict | None, str]:
         v = cp.classify_powershell(cmd)
     else:
         scan_text = cmd
-        v = cp.classify(cmd)
+        v = cp.classify(cmd, shell="bash") if in_container else cp.classify(cmd)
+    if v.escalate and in_container and tool != "run_powershell":
+        from . import full_control as _fc
+        kept, _relaxed = _fc.split_reasons(list(v.reasons or ["a command the policy could not clear"]), cmd)
+        if kept:
+            cat = _fc.category_of(kept)
+            return pv("risky" if cat in RISKY_CATEGORIES else "review", f"command policy: {cat}", cat,
+                      tuple(kept)), scan_text
+        return None, scan_text  # every clause was an in-container-only one
     if v.escalate:
         return pv("risky" if v.category in RISKY_CATEGORIES else "review", f"command policy: {v.category}",
                   v.category, tuple(v.reasons)), scan_text
+    if in_container and tool != "run_powershell":
+        from . import full_control as _fc
+        shell_txt = "\n".join(ss.shell_texts(scan_text))
+        if ca._legacy_hit(ca._DESTRUCTIVE_RE, shell_txt) and not _fc.relaxable("legacy-destructive", cmd):
+            return pv("risky", "destructive pattern", "destructive", ("destructive pattern",)), scan_text
+        return None, scan_text  # legacy sudo / admin clauses are in-container-only
     shell_txt = "\n".join(ss.shell_texts(scan_text))
     if ca._SUDO_RE.search(shell_txt):
         return pv("risky", "needs elevated privileges", "privilege", ("needs elevated privileges",)), scan_text
@@ -1098,7 +1117,8 @@ def predecide_permission(session_id: str, pentest_id: str | None, tool: str, inp
         return None  # a setup session's consent gates always reach the human
     try:
         policy = GatePolicy.from_pentest(p)
-        pv = classify_permission(tool, inp, reason, p)
+        from . import sandbox as _sbx
+        pv = classify_permission(tool, inp, reason, p, in_container=_sbx.full_control_session(session_id))
         d = decide_permission(pv, policy)
     except Exception:  # noqa: BLE001
         log.exception("policy pre-decision failed (session=%s)", session_id)

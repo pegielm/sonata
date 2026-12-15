@@ -365,7 +365,8 @@ def test_sandbox_api_status_and_stop(tmp_path, pentest, monkeypatch):
 def test_container_status_parsing(tmp_path):
     run = FakeRun(inspect_rc=0, inspect_out="running|sonata-worker|bridge|2026-11-30T10:00:00Z\n")
     assert _ex(tmp_path, run=run).status() == {"name": "sonata-p1", "state": "running", "image": "sonata-worker",
-                                              "network": "bridge", "started_at": "2026-11-30T10:00:00Z"}
+                                              "network": "bridge", "started_at": "2026-11-30T10:00:00Z",
+                                              "full_control": False}
     run.inspect_out = "exited|img|none|x"
     assert _ex(tmp_path, run=run).status()["state"] == "exited"
     run.inspect_rc = 1

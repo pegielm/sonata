@@ -22,6 +22,15 @@ Hardening of the container: no ``--privileged``; ``--cap-drop ALL`` + the small 
 ``--security-opt no-new-privileges``; memory + pids limits; no host env (only the scrubbed proxy variables in
 :data:`FORWARD_ENV` are forwarded, by NAME so values never appear in ``docker`` argv).
 
+FULL CONTROL (``sandbox_full_control``, opt-in, docker only): agent commands and sandboxed CLI workers run as
+ROOT inside the container (``docker exec -u 0:0``) so they can install tools and build. The container keeps
+``--cap-drop ALL`` (+ only :data:`FULL_CONTROL_CAP_ADD`), no-new-privileges, Docker's default seccomp and
+AppArmor/SELinux profiles, memory/pids/nofile limits, no devices, no host namespaces (host network refused), no
+docker socket and only the workspace (rw) + read-only credential files mounted — :func:`assert_safe_run_argv`
+enforces all of it on the final argv. gVisor (``runsc``) is used automatically when the engine has it
+(:func:`isolation_info`; override with ``$SONATA_SANDBOX_RUNTIME``). Which approval gates relax for such
+in-container commands is defined in :mod:`app.full_control`.
+
 Kill semantics: killing the local ``docker exec`` client does NOT kill the process inside the container, so
 every exec'd command runs as its own process group (``setsid``) whose id is written to
 ``/tmp/.sonata/<exec_id>.pid``; a kill sends SIGKILL to that whole group via a second ``docker exec``. Only if
@@ -71,6 +80,35 @@ CONTAINER_PREFIX = "sonata-"
 #   NET_RAW          raw/packet sockets: nmap SYN/OS scans, ping, traceroute, arping
 #   NET_BIND_SERVICE bind ports < 1024 (a listener / callback server for a PoC)
 SANDBOX_CAP_ADD: tuple[str, ...] = ("NET_RAW", "NET_BIND_SERVICE")
+# FULL-CONTROL mode (pentest `sandbox_full_control`, docker only): agent commands and sandboxed CLI workers run as
+# ROOT inside the container (`docker exec -u 0`) so package managers / builds work. Still `--cap-drop ALL`; only
+# what apt/dpkg/pip/make need is re-added (verified empirically with `apt-get install` on the worker image —
+# see the README, "Full control inside the container"):
+#   CHOWN, FOWNER, FSETID     dpkg unpacks files with their package owner / mode (setgid dirs, suid helpers)
+#   DAC_OVERRIDE              root writes files it does not own (dpkg's admin dir, /var/cache, other users' dirs)
+#   SETUID, SETGID            apt drops to the `_apt` user to download; su/runuser-style privilege DROPS
+#   KILL                      root signals processes owned by another uid (the `sonata` PID-1 tree, servers)
+#   NET_RAW, NET_BIND_SERVICE as in the default mode (raw-socket scans, low ports)
+# Deliberately NOT added (FORBIDDEN_CAPS — assert_safe_run_argv refuses them in every mode): SYS_ADMIN (mount,
+# namespaces, the classic escape primitive), SYS_PTRACE, SYS_MODULE, NET_ADMIN, MKNOD, SYS_RAWIO, DAC_READ_SEARCH
+# (open_by_handle_at — the "shocker" escape), SYS_BOOT, BPF, PERFMON, SETFCAP, AUDIT_*, LINUX_IMMUTABLE, …
+FULL_CONTROL_CAP_ADD: tuple[str, ...] = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETUID", "SETGID", "KILL",
+                                         "NET_RAW", "NET_BIND_SERVICE")
+FORBIDDEN_CAPS: frozenset[str] = frozenset({
+    "ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "NET_ADMIN", "MKNOD", "SYS_RAWIO", "DAC_READ_SEARCH",
+    "SYS_BOOT", "BPF", "PERFMON", "SETFCAP", "AUDIT_CONTROL", "AUDIT_READ", "AUDIT_WRITE", "LINUX_IMMUTABLE",
+    "SYS_TIME", "SYS_RESOURCE", "SYS_NICE", "SYS_PACCT", "SYS_TTY_CONFIG", "SYSLOG", "MAC_ADMIN", "MAC_OVERRIDE",
+    "IPC_LOCK", "IPC_OWNER", "LEASE", "WAKE_ALARM", "BLOCK_SUSPEND", "CHECKPOINT_RESTORE", "SETPCAP",
+    "NET_BROADCAST", "SYS_CHROOT"})
+# Every capability a sonata `docker run` may re-add (the backstop allow-list; anything else is refused).
+ALLOWED_CAPS: frozenset[str] = frozenset(SANDBOX_CAP_ADD) | frozenset(FULL_CONTROL_CAP_ADD)
+# Full-control resource guards on top of --memory / --pids-limit. RLIMIT_NPROC is deliberately NOT set: it counts
+# per uid across the whole host, so for a container root it would count every root process on the host.
+FULL_CONTROL_ULIMITS: tuple[str, ...] = ("nofile=65536:65536", "core=0:0")
+# Optional per-container writable-layer quota (`--storage-opt size=…`), e.g. SONATA_SANDBOX_DISK=20G. Only some
+# storage drivers support it (overlay2 on xfs+pquota, btrfs, zfs); when the engine refuses it the container is
+# started WITHOUT it (logged) instead of failing.
+SANDBOX_DISK = os.environ.get("SONATA_SANDBOX_DISK", "").strip()
 SANDBOX_MEMORY = os.environ.get("SONATA_SANDBOX_MEMORY", "4g")
 SANDBOX_PIDS = os.environ.get("SONATA_SANDBOX_PIDS", "1024")
 # Host env vars forwarded into a sandboxed command (by name; after scrub_env, so a credential-looking name is
@@ -267,6 +305,90 @@ def unavailable_reason() -> str:
 
 def _reset_probe_cache() -> None:  # tests
     _AVAIL.update(ok=None, at=0.0, detail="")
+    _ISO.update(info=None, at=0.0)
+
+
+# ---- isolation level of the engine (defence in depth for full-control mode) ----
+# gVisor (`runsc` runtime): the container's syscalls hit a user-space kernel, not the host kernel.
+# rootless Docker / userns-remap: container root maps to an unprivileged host uid.
+# standard: rootful runc — container root IS host uid 0, contained only by namespaces + caps + seccomp + LSM.
+ISOLATION_LEVELS = ("gvisor", "rootless", "userns", "standard", "unknown")
+_ISO: dict[str, Any] = {"info": None, "at": 0.0}
+_ISO_TTL = 300.0
+_RUNTIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def configured_runtime(environ: dict[str, str] | None = None) -> str:
+    """$SONATA_SANDBOX_RUNTIME ('' = automatic: runsc for full-control containers when the engine has it)."""
+    v = str((os.environ if environ is None else environ).get("SONATA_SANDBOX_RUNTIME", "") or "").strip()
+    return v if _RUNTIME_RE.match(v) else ""
+
+
+def parse_isolation(security_options: str, runtimes: str, default_runtime: str = "") -> dict:
+    """Pure: classify `docker info` output (SecurityOptions JSON/text, the runtime names) into an isolation
+    level. Returns {level, gvisor, rootless, userns, apparmor, selinux, seccomp, runtimes, default_runtime}."""
+    so = (security_options or "").lower()
+    rts = sorted({r for r in re.split(r"[\s,\[\]\"]+", runtimes or "") if r})
+    gvisor = "runsc" in rts or (default_runtime or "").strip().lower() == "runsc"
+    rootless = "name=rootless" in so
+    userns = "name=userns" in so
+    level = "gvisor" if (default_runtime or "").strip().lower() == "runsc" else (
+        "rootless" if rootless else "userns" if userns else "standard")
+    return {"level": level, "gvisor": gvisor, "rootless": rootless, "userns": userns,
+            "apparmor": "name=apparmor" in so, "selinux": "name=selinux" in so, "seccomp": "name=seccomp" in so,
+            "runtimes": rts, "default_runtime": (default_runtime or "").strip()}
+
+
+def isolation_info(run: Runner | None = None, *, docker: str | None = None, refresh: bool = False,
+                   environ: dict[str, str] | None = None) -> dict:
+    """What `docker info` says about this engine's isolation, plus the runtime a FULL-CONTROL container would
+    use (`runtime`: gVisor when available unless SONATA_SANDBOX_RUNTIME says otherwise) and the resulting
+    `level` for it. Cached for a few minutes; {"level": "unknown", …} when Docker cannot be asked."""
+    with _AVAIL_LOCK:
+        cached, at = _ISO["info"], _ISO["at"]
+    if cached is not None and not refresh and time.monotonic() - at < _ISO_TTL and run is None:
+        info = dict(cached)
+    else:
+        info = {"level": "unknown", "gvisor": False, "rootless": False, "userns": False, "apparmor": False,
+                "selinux": False, "seccomp": False, "runtimes": [], "default_runtime": "", "detail": ""}
+        d = docker or _docker_bin()
+        if d:
+            try:
+                r = (run or subprocess.run)(
+                    [d, "info", "--format", "{{json .SecurityOptions}}|{{range $k, $v := .Runtimes}}{{$k}} "
+                     "{{end}}|{{.DefaultRuntime}}"],
+                    capture_output=True, text=True, timeout=_PROBE_TIMEOUT, env=_scrub_env())
+                if r.returncode == 0 and (r.stdout or "").strip():
+                    so, rts, dflt = ((r.stdout or "").strip().split("|") + ["", "", ""])[:3]
+                    info.update(parse_isolation(so, rts, dflt))
+                else:
+                    info["detail"] = (r.stderr or r.stdout or "").strip()[:200] or "docker info failed"
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                info["detail"] = f"docker info failed: {type(exc).__name__}"
+        else:
+            info["detail"] = _missing_cli_detail()
+        if run is None:
+            with _AVAIL_LOCK:
+                _ISO.update(info=dict(info), at=time.monotonic())
+    want = configured_runtime(environ)
+    runtime = want or ("runsc" if info.get("gvisor") else "")
+    info["runtime"] = runtime
+    if runtime == "runsc":
+        info["full_control_level"] = "gvisor"
+    elif info["level"] in ("gvisor", "unknown") and runtime:
+        info["full_control_level"] = "standard"  # an explicit non-gVisor runtime overrides a runsc default
+    else:
+        info["full_control_level"] = info["level"]
+    return info
+
+
+ISOLATION_LABELS = {"gvisor": "gVisor (user-space kernel)", "rootless": "rootless Docker",
+                    "userns": "user-namespace remap", "standard": "standard (rootful runc)",
+                    "unknown": "unknown (Docker not reachable)"}
+FULL_CONTROL_STANDARD_WARNING = (
+    "Full control runs agents as root inside a standard (rootful runc) container: container root is host root if "
+    "a kernel or container-runtime escape exists. Consider rootless Docker or gVisor (runsc); see the README, "
+    "\"Full control inside the container\".")
 
 
 def container_name(pid: str) -> str:
@@ -309,11 +431,13 @@ class DockerExecutor(Executor):
     (tests use fakes — no Docker needed)."""
 
     is_sandbox = True
+    full_control = False  # set per instance (see __init__)
 
     def __init__(self, pentest_id: str, workspace: str, *, image: str | None = None, network: str | None = None,
                  run: Runner | None = None, popen: Spawner | None = None, docker: str | None = None,
                  platform: str | None = None, readonly_root: bool | None = None,
-                 home: str | os.PathLike | None = None, environ: dict[str, str] | None = None) -> None:
+                 home: str | os.PathLike | None = None, environ: dict[str, str] | None = None,
+                 full_control: bool = False, runtime: str | None = None) -> None:
         self.pentest_id = str(pentest_id)
         self.workspace = _norm(workspace)
         self.image = (image or "").strip() or os.environ.get("SONATA_SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
@@ -325,6 +449,14 @@ class DockerExecutor(Executor):
         self._docker = docker
         self._platform = platform or sys.platform
         self.readonly_root = SANDBOX_READONLY_ROOT_DEFAULT if readonly_root is None else bool(readonly_root)
+        # FULL CONTROL: commands / CLI workers run as root in the container (exec -u 0) with the
+        # FULL_CONTROL_CAP_ADD set and a WRITABLE root filesystem (installs) — see the module constants.
+        self.full_control = bool(full_control)
+        if self.full_control:
+            self.readonly_root = False  # package managers write /usr, /var, /etc
+        # OCI runtime (`--runtime`): explicit argument > $SONATA_SANDBOX_RUNTIME > (full control only) runsc when
+        # the engine has gVisor. None = resolve lazily (needs `docker info`); "" = the engine default.
+        self._runtime = runtime
         self._home = Path(home) if home is not None else None  # host home (credential sources); injectable
         self._environ = environ  # env for the credential-mount overrides (tests); None = os.environ
         self._cred_runtimes: set[str] = set()  # native runtimes whose credential files this container mounts
@@ -333,7 +465,17 @@ class DockerExecutor(Executor):
 
     # ---- config / availability ----
     def config_key(self) -> tuple:
-        return (self.workspace, self.image, self.network, self.readonly_root)
+        return (self.workspace, self.image, self.network, self.readonly_root, self.full_control)
+
+    def runtime(self) -> str:
+        """The `--runtime` for this container ('' = the engine default)."""
+        if self._runtime is None:
+            want = configured_runtime(self._environ)
+            if want or not self.full_control:
+                self._runtime = want
+            else:
+                self._runtime = str(isolation_info(docker=self._docker, environ=self._environ).get("runtime") or "")
+        return self._runtime
 
     def host_home(self) -> Path:
         return self._home if self._home is not None else Path.home()
@@ -349,7 +491,8 @@ class DockerExecutor(Executor):
         """Short hash of everything `docker run` bakes into the container (a running container whose label
         differs is replaced, e.g. when a new runtime's credential mount is needed)."""
         raw = "|".join([self.workspace, self.image, self.network, str(self.readonly_root),
-                        *[f"{h}>{c}" for h, c in self.credential_mounts()]])
+                        *[f"{h}>{c}" for h, c in self.credential_mounts()]]
+                       + ([f"full_control|{self.runtime()}|{SANDBOX_DISK}"] if self.full_control else []))
         return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
 
     def _bin(self) -> str:
@@ -369,6 +512,10 @@ class DockerExecutor(Executor):
         if self.network not in NETWORK_MODES:
             raise SandboxError(f"REFUSED: invalid sandbox_network '{self.network}' (use one of "
                                f"{', '.join(NETWORK_MODES)}). The command was NOT run.")
+        if self.full_control and self.network == "host":
+            raise SandboxError("REFUSED: full control inside the container cannot be combined with "
+                               "sandbox_network='host' (a root agent sharing the host's network namespace could "
+                               "reach every host-local service). Use 'bridge' or 'none'. The command was NOT run.")
         if self.network == "host" and not self._platform.startswith("linux"):
             raise SandboxError("REFUSED: sandbox_network='host' is only supported on a Linux host (Docker "
                                "Desktop's 'host' network is the VM, not your machine). Use 'bridge' and reach "
@@ -377,16 +524,29 @@ class DockerExecutor(Executor):
             raise SandboxError(self._unavailable_msg(unavailable_reason()))
 
     # ---- container lifecycle ----
-    def run_argv(self) -> list[str]:
-        """The `docker run` argv that creates this pentest's sandbox container."""
+    def run_argv(self, *, disk: bool = True) -> list[str]:
+        """The `docker run` argv that creates this pentest's sandbox container. `disk=False` leaves out the
+        optional --storage-opt quota (the retry when the engine does not support it)."""
         argv = [self._bin(), "run", "-d", "--name", self.name, "--init",
                 "--label", f"sonata.pentest={self.pentest_id}",
                 "--cap-drop", "ALL"]
-        for cap in SANDBOX_CAP_ADD:
+        for cap in (FULL_CONTROL_CAP_ADD if self.full_control else SANDBOX_CAP_ADD):
             argv += ["--cap-add", cap]
+        # no-new-privileges ALWAYS (full control too: root already has its caps; nothing may gain more via
+        # setuid/file caps). Docker's default seccomp + AppArmor/SELinux profiles stay on: no --security-opt
+        # seccomp=/apparmor=/label= is ever passed (assert_safe_run_argv refuses them).
         argv += ["--security-opt", "no-new-privileges",
                  "--memory", str(SANDBOX_MEMORY), "--pids-limit", str(SANDBOX_PIDS),
                  "--network", self.network]
+        rt = self.runtime()
+        if rt:
+            argv += ["--runtime", rt]
+        if self.full_control:
+            argv += ["--label", "sonata.full_control=1"]
+            for u in FULL_CONTROL_ULIMITS:
+                argv += ["--ulimit", u]
+            if disk and SANDBOX_DISK:
+                argv += ["--storage-opt", f"size={SANDBOX_DISK}"]
         if self.network == "bridge":
             argv += ["--add-host", "host.docker.internal:host-gateway"]
         argv += ["--label", f"sonata.config={self.config_label()}"]
@@ -399,7 +559,7 @@ class DockerExecutor(Executor):
         for host, cont in self.credential_mounts():
             argv += ["-v", f"{host}:{cont}:ro"]
         argv += ["-w", CONTAINER_WORKSPACE, self.image, "sleep", "infinity"]
-        assert_safe_run_argv(argv, self.workspace, home=self.host_home())
+        assert_safe_run_argv(argv, self.workspace, home=self.host_home(), full_control=self.full_control)
         return argv
 
     def _docker_run(self, args: list[str], timeout: float = 120) -> Any:
@@ -425,6 +585,14 @@ class DockerExecutor(Executor):
                     # stale (stopped, or created with another image/network): replace it
                     self._docker_run(["rm", "-f", self.name], timeout=60)
                 c = self._run(self.run_argv(), capture_output=True, text=True, timeout=600, env=_scrub_env())
+                if (c.returncode != 0 and self.full_control and SANDBOX_DISK
+                        and "storage" in ((c.stderr or "") + (c.stdout or "")).lower()):
+                    # the storage driver has no per-container quota: start without it rather than fail
+                    log.warning("sandbox %s: --storage-opt size=%s not supported by this engine (%s); starting "
+                                "without a disk quota", self.name, SANDBOX_DISK, (c.stderr or "").strip()[:200])
+                    self._docker_run(["rm", "-f", self.name], timeout=60)
+                    c = self._run(self.run_argv(disk=False), capture_output=True, text=True, timeout=600,
+                                  env=_scrub_env())
             except subprocess.TimeoutExpired as exc:
                 raise SandboxError(f"REFUSED: creating the sandbox container timed out ({exc.timeout}s — first "
                                    f"use pulls the image '{self.image}'; pull it yourself with `docker pull "
@@ -436,10 +604,40 @@ class DockerExecutor(Executor):
                 raise SandboxError(f"REFUSED: could not start the sandbox container {self.name} from image "
                                    f"'{self.image}': {err or 'docker run failed'}. The command was NOT run.")
             self._ready = True
-            log.info("sandbox container %s started (image=%s network=%s)", self.name, self.image, self.network)
+            log.info("sandbox container %s started (image=%s network=%s full_control=%s)", self.name, self.image,
+                     self.network, self.full_control)
+
+    def reclaim_workspace(self) -> None:
+        """Full control: hand files root created in the bind-mounted workspace back to the user running sonata
+        (on a Linux host they would otherwise be owned by host root / a remapped uid, and the pentest's data dir
+        could not be cleaned up). Best-effort; a no-op off POSIX (Docker Desktop maps ownership itself)."""
+        if not self.full_control or os.name != "posix" or not hasattr(os, "getuid"):
+            return
+        try:
+            self._docker_run(["exec", "-u", "0", self.name, "chown", "-R", "--no-dereference",
+                              f"{os.getuid()}:{os.getgid()}", CONTAINER_WORKSPACE], timeout=120)
+        except (OSError, subprocess.TimeoutExpired, SandboxError):
+            pass
+
+    def snapshot(self, tag: str | None = None) -> str:
+        """`docker commit` this pentest's container (installed tools included) to `sonata-worker-<pid>` (or
+        `tag`). Returns the image tag; raises SandboxError. The image keeps the default user (`sonata`) — the
+        Dockerfile's USER is not changed by commit."""
+        want = tag or ("sonata-worker-" + re.sub(r"[^a-z0-9_.-]", "-", self.pentest_id.lower()))[:120]
+        if not re.match(r"^[a-z0-9][a-z0-9_.-]*(:[A-Za-z0-9_.-]+)?$", want):
+            raise SandboxError(f"invalid image tag {want!r}")
+        try:
+            r = self._docker_run(["commit", "--pause=true", self.name, want], timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SandboxError(f"docker commit failed: {type(exc).__name__}: {exc}") from exc
+        if r.returncode != 0:
+            raise SandboxError(f"docker commit failed: {(r.stderr or r.stdout or '').strip()[:300]}")
+        return want
 
     def remove(self) -> bool:
         """Stop + remove the container (idempotent). True if docker accepted the removal."""
+        if self.full_control:  # also after a restart (the container may predate this process)
+            self.reclaim_workspace()
         with self._lock:
             self._ready = False
             try:
@@ -491,6 +689,11 @@ class DockerExecutor(Executor):
         return re.sub(r"(?<![\w./-])" + re.escape(CONTAINER_WORKSPACE) + r"(?![\w-])", lambda _m: ws, text)
 
     # ---- exec ----
+    def _exec_user(self) -> list[str]:
+        """Full control: every exec runs as root IN the container (uid 0, the FULL_CONTROL_CAP_ADD caps).
+        Default mode: the image's user (`sonata` in the curated images)."""
+        return ["-u", "0:0"] if self.full_control else []
+
     def exec_argv(self, cmd: str, cwd: str | None = None,
                   extra_env: dict[str, str] | None = None) -> tuple[list[str], dict[str, str], str]:
         """(argv, client_env, exec_id) for one `docker exec` of `cmd`. Ensures the container first. The command
@@ -501,7 +704,9 @@ class DockerExecutor(Executor):
         # only FORWARD_ENV + extra_env NAMES are passed into the container.
         env = _scrub_env({**_scrub_env(), **(extra_env or {})})
         names = list(dict.fromkeys(k for k in (*FORWARD_ENV, *(extra_env or {})) if k in env))
-        argv = [self._bin(), "exec", "-w", self.container_cwd(cwd)]
+        argv = [self._bin(), "exec", *self._exec_user(), "-w", self.container_cwd(cwd)]
+        if self.full_control:  # root's own home (the image's ENV HOME points at the `sonata` user's)
+            argv += ["-e", "HOME=/root"]
         for k in names:
             argv += ["-e", k]  # by NAME: the value comes from the client env, never from argv
         wrapper = ('mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec bash -lc "$1"')
@@ -534,7 +739,7 @@ class DockerExecutor(Executor):
                   'kill -KILL -"$p" 2>/dev/null; sleep 0.2; '
                   'if kill -0 -"$p" 2>/dev/null; then exit 1; fi; rm -f "$f"; exit 0')
         try:
-            r = self._docker_run(["exec", self.name, "sh", "-c", script], timeout=_KILL_TIMEOUT)
+            r = self._docker_run(["exec", *self._exec_user(), self.name, "sh", "-c", script], timeout=_KILL_TIMEOUT)
             if r.returncode == 0:
                 return None
             why = (r.stderr or r.stdout or "").strip()[:200] or f"exit {r.returncode}"
@@ -586,7 +791,8 @@ class DockerExecutor(Executor):
         SDK-control variables (:func:`cli_env_names`); every other host variable stays outside. Host
         workspace paths in the CLI's arguments are rewritten to /workspace. Does NOT ensure the container."""
         exec_id = exec_id or uuid.uuid4().hex[:12]
-        argv = [self._bin(), "exec", "-i", "-w", self.container_cwd(cwd), "-e", f"HOME={SANDBOX_HOME}"]
+        argv = [self._bin(), "exec", "-i", *self._exec_user(), "-w", self.container_cwd(cwd),
+                "-e", f"HOME={SANDBOX_HOME}"]
         if env is None:  # the docker client gets os.environ (quarantined) + this runtime's own key(s)
             from . import envguard
 
@@ -600,7 +806,8 @@ class DockerExecutor(Executor):
 
     def status(self) -> dict:
         """Container state for the API: {name, state: absent|running|exited, image, network, started_at}."""
-        out = {"name": self.name, "state": "absent", "image": self.image, "network": self.network, "started_at": None}
+        out = {"name": self.name, "state": "absent", "image": self.image, "network": self.network, "started_at": None,
+               "full_control": self.full_control}
         try:
             r = self._docker_run(["inspect", "-f", "{{.State.Status}}|{{.Config.Image}}|{{.HostConfig.NetworkMode}}|"
                                   "{{.State.StartedAt}}", self.name], timeout=_PROBE_TIMEOUT)
@@ -621,30 +828,83 @@ class DockerExecutor(Executor):
 _DST_RE = re.compile(r":(/[^:]*)(?::(ro|rw))?$")
 
 
-def assert_safe_run_argv(argv: list[str], workspace: str, *, home: str | os.PathLike | None = None) -> None:
-    """Backstop on the final `docker run` argv: never the docker socket / named pipe, never --privileged or a
-    host namespace, never a bind of a system dir or the whole home dir, and the workspace is the ONLY writable
-    bind mount (everything else must be `:ro`). Raises SandboxError."""
+# `docker run` flags that widen the container toward the host — refused in EVERY mode (the backstop). A flag given
+# as `--flag=value` is matched on its name.
+_FORBIDDEN_FLAGS = frozenset({
+    "--privileged", "--device", "--device-cgroup-rule", "--device-read-bps", "--device-write-bps",
+    "--device-read-iops", "--device-write-iops", "--gpus", "--volumes-from", "--mount", "--sysctl",
+    "--oom-kill-disable", "--cgroup-parent", "--cgroupns", "--userns",
+})
+_NS_FLAGS = ("--pid", "--ipc", "--uts", "--userns", "--network", "--net", "--cgroupns")
+
+
+def _flag_value(argv: list[str], i: int) -> tuple[str, str | None]:
+    """(flag name, value) for argv[i]: `--x=v` → ('--x', 'v'); `--x v` → ('--x', argv[i+1])."""
+    a = str(argv[i])
+    if a.startswith("--") and "=" in a:
+        k, v = a.split("=", 1)
+        return k.lower(), v
+    return a.lower(), (str(argv[i + 1]) if i + 1 < len(argv) else None)
+
+
+def assert_safe_run_argv(argv: list[str], workspace: str, *, home: str | os.PathLike | None = None,
+                         full_control: bool = False, require_hardening: bool = True) -> None:
+    """Backstop on the final `docker run` argv: never the docker socket / named pipe, never --privileged, a
+    device, a host (or another container's) namespace, a weakened seccomp / AppArmor / SELinux profile or a
+    capability outside :data:`ALLOWED_CAPS` (:data:`FORBIDDEN_CAPS` never), never a bind of a system dir or the
+    whole home dir, and the workspace is the ONLY writable bind mount (everything else must be `:ro`).
+    `require_hardening`: the argv must carry `--cap-drop ALL` and `--security-opt no-new-privileges`.
+    `full_control` (root inside the container): additionally only :data:`FULL_CONTROL_CAP_ADD`, never the
+    host network. Raises SandboxError."""
     ws = _norm(workspace)
     home_n = _norm(str(home)) if home else None
+    cap_drop_all = nnp = False
+    allowed_caps = frozenset(FULL_CONTROL_CAP_ADD) if full_control else frozenset(SANDBOX_CAP_ADD)
     for i, a in enumerate(argv):
         low = str(a).lower()
         if any(m in low for m in FORBIDDEN_MOUNT_MARKERS):
             raise SandboxError(f"REFUSED: the sandbox never mounts the container runtime socket ({a!r}).")
-        if low in ("--privileged",) or low.startswith(("--pid=host", "--ipc=host", "--userns=host", "--uts=host")):
+        if not low.startswith("-"):
+            continue
+        name, val = _flag_value(argv, i)
+        if name in _FORBIDDEN_FLAGS:
+            if name == "--mount":
+                raise SandboxError("REFUSED: the sandbox builds -v mounts only (no --mount).")
             raise SandboxError(f"REFUSED: forbidden docker run flag {a!r}.")
-        if a in ("--pid", "--ipc", "--userns", "--uts") and i + 1 < len(argv) and argv[i + 1] == "host":
-            raise SandboxError(f"REFUSED: forbidden docker run flag {a} host.")
-        if a == "--mount":
-            raise SandboxError("REFUSED: the sandbox builds -v mounts only (no --mount).")
-        if a in ("-v", "--volume") and i + 1 < len(argv):
-            spec = str(argv[i + 1])
+        if name in _NS_FLAGS and val is not None:
+            v = val.strip().lower()
+            if v == "host" and name in ("--network", "--net"):
+                if full_control:
+                    raise SandboxError("REFUSED: full control never shares the host network namespace.")
+            elif v == "host" or v.startswith("container:") or v.startswith("ns:"):
+                raise SandboxError(f"REFUSED: forbidden docker run flag {name} {val}.")
+        if name in ("--cap-add",) and val is not None:
+            cap = val.strip().upper()
+            cap = cap[4:] if cap.startswith("CAP_") else cap
+            if cap in FORBIDDEN_CAPS or cap not in allowed_caps:
+                raise SandboxError(f"REFUSED: the sandbox never adds capability {cap} "
+                                   f"({'full control' if full_control else 'default mode'} allows only "
+                                   f"{', '.join(sorted(allowed_caps))}).")
+        if name == "--cap-drop" and val is not None and val.strip().upper() == "ALL":
+            cap_drop_all = True
+        if name == "--security-opt" and val is not None:
+            v = val.strip()
+            if v.lower() == "no-new-privileges" or v.lower() == "no-new-privileges=true" \
+                    or v.lower() == "no-new-privileges:true":
+                nnp = True
+            else:  # anything else (seccomp=…, apparmor=unconfined, label=disable, systempaths=unconfined, …)
+                raise SandboxError(f"REFUSED: forbidden --security-opt {v!r} (the sandbox keeps Docker's default "
+                                   "seccomp / AppArmor / SELinux profiles and only adds no-new-privileges).")
+        if name in ("-v", "--volume") and val is not None:
+            spec = val
             m = _DST_RE.search(spec)
             if not m:
                 raise SandboxError(f"REFUSED: unparseable mount {spec!r}.")
             src, dst, mode = spec[:m.start()], m.group(1), m.group(2)
             src_n = _norm(src) if src else ""
-            if src.replace("\\", "/").rstrip("/") in _FORBIDDEN_MOUNT_SOURCES or (home_n and src_n == home_n):
+            src_c = src.replace("\\", "/").rstrip("/") or "/"  # "/" itself must not strip to ""
+            if (src_c in _FORBIDDEN_MOUNT_SOURCES or re.match(r"^[A-Za-z]:$", src_c)  # a drive root
+                    or (home_n and src_n == home_n)):
                 raise SandboxError(f"REFUSED: the sandbox never mounts {src!r} (system dir / whole home dir).")
             if dst == CONTAINER_WORKSPACE:
                 same = (src_n.lower() == ws.lower()) if os.name == "nt" else (src_n == ws)
@@ -653,6 +913,9 @@ def assert_safe_run_argv(argv: list[str], workspace: str, *, home: str | os.Path
             elif mode != "ro":
                 raise SandboxError(f"REFUSED: mount {spec!r} must be read-only (the workspace is the only "
                                    "writable bind mount).")
+    if require_hardening and not (cap_drop_all and nnp):
+        raise SandboxError("REFUSED: the sandbox container must be started with --cap-drop ALL and "
+                           "--security-opt no-new-privileges.")
 
 
 @dataclass(frozen=True)
@@ -753,6 +1016,11 @@ def enabled(pentest: dict | None) -> bool:
     return mode_of(pentest) == "docker"
 
 
+def full_control(pentest: dict | None) -> bool:
+    """`sandbox_full_control` — meaningful only with sandbox=docker (agents run as root in the container)."""
+    return enabled(pentest) and bool((pentest or {}).get("sandbox_full_control"))
+
+
 def executor_for_pentest(pentest: dict | None, *, factory: Callable[..., DockerExecutor] | None = None) -> Executor:
     """LOCAL unless this pentest opted into the docker sandbox. The DockerExecutor is cached per pentest and
     replaced when its image/network/workspace setting changes."""
@@ -763,6 +1031,8 @@ def executor_for_pentest(pentest: dict | None, *, factory: Callable[..., DockerE
     pid = str(pentest.get("id") or "unscoped")
     ro = pentest.get("sandbox_readonly_root")
     kw = {} if ro is None else {"readonly_root": bool(ro)}
+    if full_control(pentest):
+        kw["full_control"] = True
     ex = (factory or DockerExecutor)(pid, _data_dir(pentest), image=pentest.get("sandbox_image"),
                                      network=pentest.get("sandbox_network"), **kw)
     with _REG_LOCK:
@@ -982,6 +1252,25 @@ def cli_plan_for(pentest_id: str | None, runtime: str, cwd: str | None) -> CliPl
     return CliPlan(ex, runtime, cwd or ex.workspace)
 
 
+# ---- sessions whose SHELL runs inside a full-control container (approval relaxation, app.full_control) ----
+# Set by the adapter at the moment it decides where its shell runs (the Claude transport, Copilot's CliPlan, the
+# own loop's executor) — never derived from anything the agent sends.
+_FULL_CONTROL_SESSIONS: set[str] = set()
+
+
+def set_full_control_session(session_id: str | None, on: bool) -> None:
+    if not session_id:
+        return
+    if on:
+        _FULL_CONTROL_SESSIONS.add(str(session_id))
+    else:
+        _FULL_CONTROL_SESSIONS.discard(str(session_id))
+
+
+def full_control_session(session_id: str | None) -> bool:
+    return bool(session_id) and str(session_id) in _FULL_CONTROL_SESSIONS
+
+
 # ---- worker visibility (GET /api/pentests/{pid}/sandbox) ----
 _WORKERS: dict[str, dict[str, dict]] = {}
 
@@ -1022,7 +1311,8 @@ def status_executor(pentest: dict | None, pentest_id: str) -> DockerExecutor:
         if isinstance(e, DockerExecutor):
             return e
     p = pentest or {}
-    return DockerExecutor(pentest_id, os.getcwd(), image=p.get("sandbox_image"), network=p.get("sandbox_network"))
+    return DockerExecutor(pentest_id, os.getcwd(), image=p.get("sandbox_image"), network=p.get("sandbox_network"),
+                          full_control=full_control(p))
 
 
 def backends(*, refresh: bool = False) -> dict:
@@ -1030,10 +1320,21 @@ def backends(*, refresh: bool = False) -> dict:
     and shows the reason) and the backend's OS (on Windows the UI offers the agent-shell choice, WSL included,
     next to Host)."""
     ok = available(refresh=refresh)
+    iso = isolation_info(refresh=refresh) if ok else {"level": "unknown", "full_control_level": "unknown",
+                                                     "runtime": "", "runtimes": []}
+    fc_level = str(iso.get("full_control_level") or iso.get("level") or "unknown")
     return {"host_os": host_os(), "container_cli": container_cli(), "backends": [
         {"id": "off", "label": "Host", "available": True, "reason": ""},
         {"id": "docker", "label": "Docker", "available": bool(ok), "reason": "" if ok else unavailable_reason()},
-    ]}
+    ], "isolation": {
+        "level": str(iso.get("level") or "unknown"),
+        # what a FULL-CONTROL container gets (gVisor is picked automatically when the engine has runsc)
+        "full_control_level": fc_level,
+        "label": ISOLATION_LABELS.get(fc_level, fc_level),
+        "runtime": str(iso.get("runtime") or ""),
+        "runtimes": list(iso.get("runtimes") or []),
+        "warning": FULL_CONTROL_STANDARD_WARNING if fc_level == "standard" else "",
+    }}
 
 
 def stop_sync(pentest: dict | None, pentest_id: str) -> bool:
