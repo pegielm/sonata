@@ -37,6 +37,7 @@ blobs/
 data/
 .pentests/
 sample-target/outputs/
+labs/advanced/services/outputs/
 sonata-run-*/
 bench/out/
 sonata-bench-*/

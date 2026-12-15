@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Log in - Fernhollow Supply{% endblock %}
+{% block body %}
+<h1>Log in</h1>
+<form class="card" method="post">
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <p><label>Username <input name="username" autocomplete="username"></label></p>
+  <p><label>Password <input name="password" type="password" autocomplete="current-password"></label></p>
+  <button>Log in</button>
+</form>
+{% endblock %}

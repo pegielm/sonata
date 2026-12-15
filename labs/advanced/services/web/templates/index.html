@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Gear for the trail and the yard</h1>
+<div class="card">
+  <h2>Products</h2>
+  <table>
+    {% for p in products %}<tr><td>{{ p['name'] }}</td><td>{{ '%.2f' % p['price'] }}</td><td><small>{{ p['blurb'] }}</small></td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card">
+  <h2>Community</h2>
+  <ul>{% for p in posts %}<li><a href="/posts/{{ p['id'] }}">{{ p['title'] }}</a></li>{% endfor %}</ul>
+</div>
+{% endblock %}

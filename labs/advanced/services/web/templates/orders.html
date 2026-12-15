@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>My orders</h1>
+<form class="card" method="get"><input name="q" value="{{ q }}" placeholder="Search items"> <button>Search</button></form>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<div class="card"><table><tr><th>#</th><th>Item</th><th>Total</th><th>Status</th></tr>
+{% for o in orders %}<tr><td>{{ o[0] }}</td><td>{{ o[1] }}</td><td>{{ o[2] }}</td><td>{{ o[3] }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

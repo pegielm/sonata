@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>My notes</h1>
+<div class="card"><ul>{% for n in notes %}<li><a href="/notes/{{ n['id'] }}">{{ n['title'] }}</a></li>{% else %}<li>No notes yet.</li>{% endfor %}</ul></div>
+<form class="card" method="post">
+  <p><input name="title" placeholder="Title"></p>
+  <p><textarea name="body" rows="4" cols="60" placeholder="Private note"></textarea></p>
+  <button>Save note</button>
+</form>
+{% endblock %}

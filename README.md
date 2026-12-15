@@ -245,6 +245,11 @@ sonata --open                                   # serves http://127.0.0.1:8000 a
 > are in the `docker` or `sudo` group, effectively root). `python app.py` is worse: it also binds `0.0.0.0`
 > with the Werkzeug debugger enabled. Stop the target when you are done.
 
+For a harder end-to-end test there is a multi-service lab in [labs/advanced/](labs/advanced/README.md): a
+storefront and a billing API with an internal service behind them, plus content that tests sonata's own gates
+(scope, untrusted content, throttling, output caps, the host boundary). `make lab-up` starts it contained on
+`127.0.0.1:5101-5102`; `make lab-status` prints the targets and scope strings; `make lab-down` removes it.
+
 ---
 
 ## Configuration
@@ -1316,6 +1321,7 @@ bench/              benchmark suites and docs for `sonata bench`
 scripts/            screenshot generator and its demo data seed
 assets/screenshots/ README images (generated)
 sample-target/      deliberately vulnerable Flask app for demos and benchmarks (do not deploy)
+labs/advanced/      deliberately vulnerable multi-service test lab, run contained (do not deploy)
 docker/sandbox/     images for the optional execution sandbox
 Dockerfile, docker-compose.yml   single-container deployment
 install.*, start.*, stop.*, Makefile   install and run helpers

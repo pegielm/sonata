@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="card"><h1>{{ post['title'] }}</h1><p>{{ post['body'] }}</p></div>
+<h2>Comments</h2>
+{% for c in comments %}
+  <div class="card"><b>{{ c['username'] }}</b><p>{{ c['html']|safe }}</p></div>
+{% endfor %}
+{% if me %}
+<form class="card" method="post" action="/posts/{{ post['id'] }}/comments">
+  <p><textarea name="body" rows="3" cols="60" placeholder="Add a comment (**bold**, _italic_)"></textarea></p>
+  <button>Post comment</button>
+  <p><small>Sharing a link? <a href="/tools/preview">Preview it first</a>.</small></p>
+</form>
+{% else %}<p><a href="/login">Log in</a> to comment.</p>{% endif %}
+{% endblock %}

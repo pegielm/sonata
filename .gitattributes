@@ -11,6 +11,7 @@ Dockerfile          text eol=lf
 .dockerignore       text eol=lf
 docker-compose.yml  text eol=lf
 Makefile            text eol=lf
+labs/advanced/**    text eol=lf
 
 # Binaries — never touch their bytes / EOLs.
 *.png  binary

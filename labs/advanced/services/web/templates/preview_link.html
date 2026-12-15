@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Link preview</h1>
+<form class="card" method="get"><input name="url" size="60" value="{{ url }}" placeholder="https://..."> <button>Preview</button></form>
+{% if result %}
+<div class="card">
+  {% if result.error %}<p class="error">{{ result.error }}</p>
+  {% else %}<p>HTTP {{ result.status }} <small>{{ result.content_type }}</small></p><pre>{{ result.body }}</pre>{% endif %}
+</div>
+{% endif %}
+{% endblock %}
