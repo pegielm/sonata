@@ -392,6 +392,20 @@ FULL_CONTROL_STANDARD_WARNING = (
     "\"Full control inside the container\".")
 
 
+# Knowledge-store directories under <workspace>/outputs/ that the backend writes into while agents run
+# (knowledge._KIND_PATH sections + findings + the http/raw evidence store + tool-output spills). Pre-created
+# host-owned in full control (DockerExecutor.prepare_workspace) so root in the container never creates them first.
+WORKSPACE_OUTPUT_DIRS: tuple[str, ...] = ("overview", "attack-surface", "validation", "final", "findings",
+                                          "evidence", "work")
+
+
+def _host_owner() -> tuple[int, int] | None:
+    """(uid, gid) of the user running sonata on a POSIX host; None elsewhere (no ownership hand-back)."""
+    if os.name != "posix" or not hasattr(os, "getuid"):
+        return None
+    return os.getuid(), os.getgid()
+
+
 def container_name(pid: str) -> str:
     safe = re.sub(r"[^a-zA-Z0-9_.-]", "-", str(pid or "unscoped"))
     return CONTAINER_PREFIX + safe
@@ -438,7 +452,8 @@ class DockerExecutor(Executor):
                  run: Runner | None = None, popen: Spawner | None = None, docker: str | None = None,
                  platform: str | None = None, readonly_root: bool | None = None,
                  home: str | os.PathLike | None = None, environ: dict[str, str] | None = None,
-                 full_control: bool = False, runtime: str | None = None) -> None:
+                 full_control: bool = False, runtime: str | None = None,
+                 owner: tuple[int, int] | None | str = "auto") -> None:
         self.pentest_id = str(pentest_id)
         self.workspace = _norm(workspace)
         self.image = (image or "").strip() or os.environ.get("SONATA_SANDBOX_IMAGE", "").strip() or DEFAULT_IMAGE
@@ -461,6 +476,10 @@ class DockerExecutor(Executor):
         self._home = Path(home) if home is not None else None  # host home (credential sources); injectable
         self._environ = environ  # env for the credential-mount overrides (tests); None = os.environ
         self._cred_runtimes: set[str] = set()  # native runtimes whose credential files this container mounts
+        # Full control on a POSIX host: the (uid, gid) that must keep owning what root creates in the bind-mounted
+        # workspace (the user running sonata — the backend writes outputs/ there DURING the run). None = no
+        # ownership hand-back (Windows / macOS Docker Desktop map ownership themselves). Injectable for tests.
+        self.owner: tuple[int, int] | None = _host_owner() if owner == "auto" else owner  # type: ignore[assignment]
         self._ready = False
         self._lock = threading.Lock()
 
@@ -585,6 +604,7 @@ class DockerExecutor(Executor):
                         return
                     # stale (stopped, or created with another image/network): replace it
                     self._docker_run(["rm", "-f", self.name], timeout=60)
+                self.prepare_workspace()
                 c = self._run(self.run_argv(), capture_output=True, text=True, timeout=600, env=_scrub_env())
                 if (c.returncode != 0 and self.full_control and SANDBOX_DISK
                         and "storage" in ((c.stderr or "") + (c.stdout or "")).lower()):
@@ -608,17 +628,60 @@ class DockerExecutor(Executor):
             log.info("sandbox container %s started (image=%s network=%s full_control=%s)", self.name, self.image,
                      self.network, self.full_control)
 
-    def reclaim_workspace(self) -> None:
-        """Full control: hand files root created in the bind-mounted workspace back to the user running sonata
-        (on a Linux host they would otherwise be owned by host root / a remapped uid, and the pentest's data dir
-        could not be cleaned up). Best-effort; a no-op off POSIX (Docker Desktop maps ownership itself)."""
-        if not self.full_control or os.name != "posix" or not hasattr(os, "getuid"):
+    def prepare_workspace(self) -> None:
+        """Full control, POSIX host, BEFORE the container starts: create the knowledge-store directories the
+        backend writes into during the run (``outputs/`` and its sections) as the host user, and mark them — and
+        the workspace root — setgid, so a directory root creates under them inherits the host user's group
+        (combined with the in-container ``umask 0002`` it stays writable for the backend). Best-effort: a
+        directory the host user does not own is left alone."""
+        if not self.full_control or self.owner is None:
             return
+        ws = Path(self.workspace)
         try:
-            self._docker_run(["exec", "-u", "0", self.name, "chown", "-R", "--no-dereference",
-                              f"{os.getuid()}:{os.getgid()}", CONTAINER_WORKSPACE], timeout=120)
-        except (OSError, subprocess.TimeoutExpired, SandboxError):
+            from .state import OUTPUTS_SUBDIR  # lazy
+        except Exception:  # noqa: BLE001
+            OUTPUTS_SUBDIR = "outputs"  # noqa: N806
+        out = ws / OUTPUTS_SUBDIR
+        dirs = [ws, out, *(out / s for s in WORKSPACE_OUTPUT_DIRS)]
+        for d in dirs:
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                continue
+        try:
+            dirs += [Path(r) / n for r, ds, _ in os.walk(out) for n in ds]
+        except OSError:
             pass
+        uid = self.owner[0]
+        for d in dict.fromkeys(dirs):
+            try:
+                st = d.stat()
+                if st.st_uid == uid and not d.is_symlink():
+                    os.chmod(d, (st.st_mode & 0o7777) | 0o2000)
+            except OSError:
+                continue
+
+    def _reclaim_script(self) -> str:
+        """In-container shell snippet: hand every path under /workspace that the host user does not own back to
+        that user (``chown -h``: a symlink itself, never its target; ``-xdev``: never another mount)."""
+        uid, gid = self.owner or (0, 0)
+        return (f"find {CONTAINER_WORKSPACE} -xdev ! -user {int(uid)} -exec chown -h {int(uid)}:{int(gid)} {{}} + "
+                "2>/dev/null")
+
+    def reclaim_workspace(self) -> bool:
+        """Full control: hand files root created in the bind-mounted workspace back to the user running sonata
+        (on a Linux host they would otherwise be owned by host root / a remapped uid: the backend could not write
+        its outputs there and the pentest's data dir could not be cleaned up). Runs after every in-container
+        command (exec wrapper), on a backend PermissionError under the workspace (:func:`reclaim_path`) and on
+        removal. Best-effort; a no-op off POSIX (Docker Desktop maps ownership itself). True if it ran."""
+        if not self.full_control or self.owner is None:
+            return False
+        try:
+            r = self._docker_run(["exec", "-u", "0", self.name, "sh", "-c", self._reclaim_script() + "; exit 0"],
+                                 timeout=120)
+            return r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired, SandboxError):
+            return False
 
     def snapshot(self, tag: str | None = None) -> str:
         """`docker commit` this pentest's container (installed tools included) to `sonata-worker-<pid>` (or
@@ -711,6 +774,12 @@ class DockerExecutor(Executor):
         for k in names:
             argv += ["-e", k]  # by NAME: the value comes from the client env, never from argv
         wrapper = ('mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec bash -lc "$1"')
+        if self.full_control and self.owner is not None:
+            # root's new files stay group-writable (setgid dirs give them the host user's group), and when the
+            # command ends everything it created in /workspace is handed back to the host user — so the backend
+            # (running as that user) can keep writing outputs/ next to what the agent made (prepare_workspace).
+            wrapper = ('umask 0002; mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && '
+                       '{ bash -lc "$1"; rc=$?; ' + self._reclaim_script() + '; exit $rc; }')
         argv += [self.name, "setsid", "-w", "bash", "-c", wrapper, "sonata-exec", self.to_container(cmd)]
         return argv, env, exec_id
 
@@ -807,7 +876,11 @@ class DockerExecutor(Executor):
             env = {**os.environ, **envguard.runtime_auth(runtime)}
         for k in cli_env_names(runtime, env):
             argv += ["-e", k]
-        wrapper = ((pre.strip() + '; ' if pre.strip() else '')
+        # Full control: a CLI worker runs as root for its whole life, so there is no "after the command" hook —
+        # umask 0002 + the setgid workspace dirs keep what it creates writable for the backend meanwhile, and a
+        # backend write that still hits EACCES reclaims ownership and retries (reclaim_path / retry_writable).
+        umask = 'umask 0002; ' if self.full_control and self.owner is not None else ''
+        wrapper = (umask + (pre.strip() + '; ' if pre.strip() else '')
                    + 'mkdir -p /tmp/.sonata && echo $$ > /tmp/.sonata/' + exec_id + '.pid && exec "$@"')
         argv += [self.name, "setsid", "-w", "sh", "-c", wrapper, "sonata-cli",
                  *[self.to_container(str(a)) for a in cli_argv]]
@@ -1074,6 +1147,34 @@ def remove_sync(pentest_id: str) -> bool:
     with _REG_LOCK:
         ex = _SANDBOXES.pop(str(pentest_id), None)
     return ex.remove() if ex is not None else False
+
+
+def reclaim_path(path: str | os.PathLike) -> bool:
+    """A backend write under `path` hit EACCES: if `path` lies in the workspace of a FULL-CONTROL sandbox this
+    process runs, hand the workspace back to the host user (root in the container created a directory / file
+    there). True if a reclaim ran — the caller retries its write once."""
+    p = _norm(str(path))
+    with _REG_LOCK:
+        exs = [ex for ex in _SANDBOXES.values()
+               if isinstance(ex, DockerExecutor) and ex.full_control and _inside(p, ex.workspace)]
+    done = False
+    for ex in exs:
+        if ex.reclaim_workspace():
+            log.warning("sandbox %s: reclaimed root-owned files in %s after a permission error on %s",
+                        ex.name, ex.workspace, p)
+            done = True
+    return done
+
+
+def retry_writable(path: str | os.PathLike, fn: Callable[[], Any]) -> Any:
+    """Run the backend write `fn`; on PermissionError under a full-control workspace reclaim it
+    (:func:`reclaim_path`) and run `fn` once more. Any other error (or no sandbox to reclaim) propagates."""
+    try:
+        return fn()
+    except PermissionError:
+        if not reclaim_path(path):
+            raise
+        return fn()
 
 
 async def remove(pentest_id: str) -> bool:

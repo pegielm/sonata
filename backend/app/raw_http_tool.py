@@ -188,6 +188,14 @@ async def _drain(reader: asyncio.StreamReader, cap: int, read_timeout: float,
 
 def _persist(evidence_dir: str, ev_id: str, host: str, port: int, tls: bool, request: bytes,
              stored: bytes, meta: dict[str, Any]) -> dict[str, str]:
+    from . import sandbox  # lazy; full-control sandbox: reclaim a root-owned evidence dir and retry once
+
+    return sandbox.retry_writable(evidence_dir, lambda: _persist_once(
+        evidence_dir, ev_id, host, port, tls, request, stored, meta))
+
+
+def _persist_once(evidence_dir: str, ev_id: str, host: str, port: int, tls: bool, request: bytes,
+                  stored: bytes, meta: dict[str, Any]) -> dict[str, str]:
     d = Path(evidence_dir)
     d.mkdir(parents=True, exist_ok=True)
     req_path, resp_path, meta_path = (d / f"{ev_id}.request.txt", d / f"{ev_id}.response.txt",

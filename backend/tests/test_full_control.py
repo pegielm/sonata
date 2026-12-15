@@ -155,8 +155,103 @@ def test_remove_hands_workspace_back_to_the_user(tmp_path):
     ex = _ex(tmp_path, run=run, full_control=True)
     ex.ensure()
     ex.remove()
-    chown = [c for c in run.of("exec") if "chown" in c]
-    assert chown and chown[0][2:4] == ["-u", "0"] and f"{os.getuid()}:{os.getgid()}" in chown[0]
+    chown = [c for c in run.of("exec") if "chown" in " ".join(c)]
+    assert chown and chown[0][2:4] == ["-u", "0"] and f"{os.getuid()}:{os.getgid()}" in " ".join(chown[0])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# workspace ownership while the run is live (root in the container vs the backend running as the host user)
+# ---------------------------------------------------------------------------------------------------------
+def test_full_control_exec_hands_new_files_back_after_each_command(tmp_path):
+    ex = _ex(tmp_path, full_control=True, owner=(1000, 1001))
+    argv, _env, exec_id = ex.exec_argv("mkdir -p outputs/validation && touch outputs/validation/x")
+    wrapper = argv[argv.index("sonata-p1") + 5]
+    assert wrapper.startswith("umask 0002; ")
+    assert f"/tmp/.sonata/{exec_id}.pid" in wrapper  # the kill path still finds the process group
+    # the command's exit code is kept; the hand-back runs after it, as root, scoped to the workspace mount
+    assert 'bash -lc "$1"; rc=$?;' in wrapper and wrapper.rstrip().endswith("exit $rc; }")
+    assert "find /workspace -xdev ! -user 1000 -exec chown -h 1000:1001 {} +" in wrapper
+    cargv, _ = ex.cli_exec_argv("claude", ["claude"], env={})
+    assert cargv[cargv.index("sonata-p1") + 5].startswith("umask 0002; ")
+    # no owner (Windows / macOS Docker Desktop) or default mode: the plain wrapper, unchanged
+    for other in (_ex(tmp_path / "a", full_control=True, owner=None), _ex(tmp_path / "b", owner=(1000, 1000))):
+        w = other.exec_argv("id")[0]
+        w = w[w.index("sonata-p1") + 5]
+        assert "umask" not in w and "chown" not in w and w.endswith('exec bash -lc "$1"')
+        c, _ = other.cli_exec_argv("claude", ["claude"], env={})
+        assert "umask" not in c[c.index("sonata-p1") + 5]
+
+
+def test_prepare_workspace_precreates_outputs_before_the_container_starts(tmp_path):
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    run = FakeRun()
+    ex = _ex(tmp_path, run=run, full_control=True, owner=(uid, 0))
+    (tmp_path / "ws" / "outputs" / "work" / "old").mkdir(parents=True)
+    ex.ensure()
+    out = tmp_path / "ws" / "outputs"
+    for d in sandbox.WORKSPACE_OUTPUT_DIRS:
+        assert (out / d).is_dir()
+    if os.name == "posix":  # setgid: a dir root creates below inherits the host user's group
+        for d in (tmp_path / "ws", out, out / "validation", out / "work" / "old"):
+            assert d.stat().st_mode & 0o2000, d
+    # no owner → nothing touched
+    ex2 = _ex(tmp_path / "n", full_control=True, owner=None)
+    ex2.prepare_workspace()
+    assert not (tmp_path / "n" / "ws" / "outputs").exists()
+
+
+def test_reclaim_path_and_retry_writable(tmp_path):
+    run = FakeRun()
+    ex = _ex(tmp_path, run=run, full_control=True, owner=(1000, 1000))
+    sandbox._SANDBOXES["p1"] = ex
+    target = tmp_path / "ws" / "outputs" / "validation" / "e.md"
+    assert sandbox.reclaim_path(target) is True
+    last = run.of("exec")[-1]
+    assert last[2:5] == ["-u", "0", "sonata-p1"] and "chown -h 1000:1000" in last[-1]
+    assert sandbox.reclaim_path(tmp_path / "elsewhere" / "x") is False  # not under a full-control workspace
+
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(13, "Permission denied")
+        return "ok"
+
+    assert sandbox.retry_writable(target, flaky) == "ok" and len(calls) == 2
+    calls.clear()
+    with pytest.raises(PermissionError):  # nothing to reclaim → the original error propagates
+        sandbox.retry_writable(tmp_path / "elsewhere" / "x", flaky)
+    assert len(calls) == 1
+    # a default-mode sandbox never reclaims (agents are not root there)
+    sandbox._SANDBOXES["p1"] = _ex(tmp_path, run=run, owner=(1000, 1000))
+    assert sandbox.reclaim_path(target) is False
+
+
+def test_knowledge_write_retries_after_reclaim(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from app.knowledge import knowledge
+
+    base = tmp_path / "ws" / "outputs"
+    real = Path.write_text
+    state = {"locked": True, "reclaims": 0}
+
+    def write_text(self, *a, **kw):
+        if state["locked"] and self.parent.name == "validation":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **kw)
+
+    def reclaim(path):
+        state["reclaims"] += 1
+        state["locked"] = False
+        return True
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(sandbox, "reclaim_path", reclaim)
+    row = knowledge.write_data(str(base), kind="evidence", title="calc eval", body="x")
+    assert row and state["reclaims"] == 1
+    assert (base / "validation" / "evidence-calc-eval.md").is_file()
 
 
 def test_snapshot_commits_to_a_sonata_tag(tmp_path):

@@ -264,6 +264,14 @@ def _urllib_send_sync(method: str, url: str, headers: dict[str, str], body: byte
 
 def _persist(evidence_dir: str, ev_id: str, method: str, url: str, req_body: bytes, ex: _Exchange | None,
              req_headers: list[tuple[str, str]], req_target: str, meta: dict[str, Any]) -> dict[str, str]:
+    from . import sandbox  # lazy; full-control sandbox: reclaim a root-owned evidence dir and retry once
+
+    return sandbox.retry_writable(evidence_dir, lambda: _persist_once(
+        evidence_dir, ev_id, method, url, req_body, ex, req_headers, req_target, meta))
+
+
+def _persist_once(evidence_dir: str, ev_id: str, method: str, url: str, req_body: bytes, ex: _Exchange | None,
+                  req_headers: list[tuple[str, str]], req_target: str, meta: dict[str, Any]) -> dict[str, str]:
     d = Path(evidence_dir)
     d.mkdir(parents=True, exist_ok=True)
     req_path, resp_path, meta_path = (d / f"{ev_id}.request.txt", d / f"{ev_id}.response.txt",

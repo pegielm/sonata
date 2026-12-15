@@ -100,6 +100,19 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _write_file(path: Path, text: str) -> None:
+    """Create `path`'s directory and write `text`. In a full-control Docker sandbox root inside the container may
+    have created that directory / file in the bind-mounted workspace first: on EACCES the workspace is handed
+    back to the user running sonata and the write is retried once (sandbox.retry_writable)."""
+    from . import sandbox  # lazy (sandbox imports nothing from here)
+
+    def _go() -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    sandbox.retry_writable(path, _go)
+
+
 def _slug(s: str, cap: int = 60) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
     return (s[:cap].rstrip("-")) or "item"
@@ -251,9 +264,8 @@ class FileStore:
             "updated_at": now,
         }
         d = Path(base) / section / subfolder if subfolder else Path(base) / section
-        d.mkdir(parents=True, exist_ok=True)
         p = d / f"{item_id}.md"
-        p.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(p, _dump(meta, body))
         _invalidate(p)
         return self._shape_data(meta, body, section, base, p)
 
@@ -354,9 +366,8 @@ class FileStore:
         except Exception:
             meta["similar"] = []
         meta["duplicate_of"] = "" if dup == item_id else dup
-        d.mkdir(parents=True, exist_ok=True)
         p = d / f"{item_id}.md"
-        p.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(p, _dump(meta, body))
         _invalidate(p)
         return self._shape_finding(meta, body, base, p)
 
@@ -393,7 +404,7 @@ class FileStore:
         meta["fingerprint"] = _fp.fingerprint(meta.get("cwe"), meta.get("root_cause_key"), meta.get("location"),
                                               meta.get("sink"))
         meta["updated_at"] = now
-        path.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(path, _dump(meta, body))
         _invalidate(path)
         row = self._shape_finding(meta, body, base, path)
         row.update(merged_into=meta.get("id"), merged_title=title, merge_reason=why)
@@ -424,9 +435,8 @@ class FileStore:
             _invalidate(path)
             sec, sub = kind_path(meta["kind"])
             nd = Path(base) / sec / sub if sub else Path(base) / sec
-            nd.mkdir(parents=True, exist_ok=True)
             path = nd / f"{new_id}.md"
-        path.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(path, _dump(meta, body))
         _invalidate(path)
         return self._shape_data(meta, body, section_for_kind(meta.get("kind", "note")), base, path)
 
@@ -501,7 +511,7 @@ class FileStore:
             meta["fingerprint"] = _fp.fingerprint(meta.get("cwe"), meta.get("root_cause_key"),
                                                   meta.get("location"), meta.get("sink"))
         meta["updated_at"] = _now()
-        path.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(path, _dump(meta, body))
         _invalidate(path)
         return self._shape_finding(meta, body, base, path)
 

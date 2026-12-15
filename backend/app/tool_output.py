@@ -248,13 +248,19 @@ def _safe_name(name: str) -> str:
 def spill(text: str, *, dir: str | os.PathLike, name: str) -> Path:
     """Write the FULL `text` to <dir>/<name> (dir created) and return the path. Capped at SPILL_CAP chars
     (with a trailing marker) so a runaway command can't fill the disk."""
+    from . import sandbox  # lazy; full-control sandbox: reclaim a root-owned dir and retry once
+
     d = Path(dir)
-    d.mkdir(parents=True, exist_ok=True)
     p = d / _safe_name(name)
     body = text or ""
     if len(body) > SPILL_CAP:
         body = body[:SPILL_CAP] + f"\n[… spill capped at {SPILL_CAP} chars; {len(text) - SPILL_CAP} more dropped …]\n"
-    p.write_text(body, encoding="utf-8", errors="replace")
+
+    def _go() -> None:
+        d.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8", errors="replace")
+
+    sandbox.retry_writable(p, _go)
     return p
 
 

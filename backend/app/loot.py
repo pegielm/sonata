@@ -92,11 +92,21 @@ def _load(base: str) -> list[dict]:
 
 
 def _save(base: str, rows: list[dict]) -> None:
-    p = _path(base)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    _write_json(_path(base), rows)
+
+
+def _write_json(p: Path, data: object) -> None:
+    """Atomic JSON write (tmp + replace). Full-control sandbox: a root-owned outputs dir is handed back to the
+    host user and the write retried once (sandbox.retry_writable)."""
+    from . import sandbox  # lazy
+
+    def _go() -> None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+
+    sandbox.retry_writable(p, _go)
 
 
 # Kinds whose VALUE is the identity: the same flag / secret is ONE piece of loot no matter how each agent
@@ -320,11 +330,7 @@ def note_read(base: str, session_id: str | None, rows: list[dict]) -> None:
             if r.get("id"):
                 seen[r["id"]] = r.get("updated_at") or r.get("created_at") or ""
         reads[session_id] = {"at": _now(), "seen": seen}
-        p = _reads_path(base)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(reads, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
+        _write_json(_reads_path(base), reads)
 
 
 def is_new_for(row: dict, read: dict | None) -> bool:
