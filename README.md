@@ -720,6 +720,14 @@ capped by the run's `--timeout` and by `SONATA_RATE_LIMIT_MAX_WAIT_S` (default 6
 not fit is not scheduled. A headless run that still ends because of the limit reports `rate_limited` and
 exits with 5. It is never reported as `completed`.
 
+#### Model safety refusals
+
+When the model provider's safety system refuses an agent's turn (for example Claude's "safeguards flagged
+this message", or an OpenAI-compatible `content_filter`), re-asking the same conversation would be refused
+again. sonata ends that agent with the end reason **Refused by model safety** (`model_refusal`): no retry,
+no back-off, no conclude step, no resume after a restart. The rest of the pipeline continues. A headless
+run lists those agents in `summary.json` under `model_refusals`; the run itself is not failed by them.
+
 ### Guided setup and preflight
 
 When you create an engagement, you can configure it with a **setup agent**. The engagement stays a

@@ -276,7 +276,7 @@ async def wait_while_paused(session_id: str, stop_check: Callable[[], bool]) -> 
 # ---- session end reasons -----------------------------------------------------------------
 # The vocabulary the UI expects on a done/status event + AGENT_META + the live/resumable APIs.
 END_REASONS = ("completed", "stopped", "paused", "rate_limit", "overloaded", "model_error", "turn_cap",
-               "budget", "give_up", "error")
+               "budget", "give_up", "model_refusal", "error")
 
 
 def _retry_after_detail(exc: Any) -> str:
@@ -302,8 +302,13 @@ def _retry_after_detail(exc: Any) -> str:
 def classify_error(exc: BaseException) -> tuple[str, str]:
     """Map a provider/SDK/runtime exception to (end_reason, end_detail). Classifies HTTP 429 (rate_limit) /
     529 (overloaded), SDK rate-limit/overloaded text, 5xx (model_error) and network errors (error)."""
-    text = f"{type(exc).__name__}: {exc}".lower()
+    from . import refusal as _refusal
+
+    raw = f"{type(exc).__name__}: {exc}"
+    text = raw.lower()
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if _refusal.is_model_refusal(raw):  # the provider's SAFETY system refused: terminal, never retried
+        return "model_refusal", _refusal.detail_of(raw)
     retry = _retry_after_detail(exc)
     if status == 429 or "rate limit" in text or "rate_limit" in text or "too many requests" in text:
         return "rate_limit", (retry or "provider rate limit")
@@ -345,6 +350,12 @@ def claude_turn_error(error: str | None, text: str = "") -> tuple[str, str] | No
     if not e:
         return None
     t = " ".join(str(text or "").split())[:300]
+    from . import refusal as _refusal
+
+    # "API Error: <model>'s safeguards flagged this message …" comes as error 'invalid_request': a SAFETY refusal,
+    # not a malformed request and not a rate limit — terminal for the agent (refusal.py), never retried.
+    if e != "rate_limit" and _refusal.is_model_refusal(t):
+        return "model_refusal", t
     if e == "rate_limit":
         return "rate_limit", t or "provider rate limit"
     if e == "server_error" and "overload" in t.lower():
@@ -357,6 +368,12 @@ def claude_turn_error(error: str | None, text: str = "") -> tuple[str, str] | No
 def end_fields(session_id: str, reason: str, detail: str = "") -> dict:
     """Record + return the end fields to merge into a done/status event."""
     reason = reason if reason in END_REASONS else "error"
+    if reason == "stopped":
+        from . import refusal as _refusal
+
+        if _refusal.is_refused(session_id):  # ended by the refusal observer, not by the operator
+            reason = "model_refusal"
+            detail = detail or (_refusal.refused_detail(session_id))
     record_end_reason(session_id, reason, detail)
     return {"end_reason": reason, "end_detail": detail}
 
@@ -546,6 +563,11 @@ class LiveAgent:
                             tef["retry_at"] = retry_at  # read by the rate-limit back-off (ratelimit.py)
                         await self.publish({"kind": "status", "session_id": self.session_id,
                                             "state": "idle", **tef})
+                    if self._turn_end_reason == "model_refusal":
+                        # The provider's safety system refused this conversation: re-asking it (queued feeds,
+                        # the conclude fallback, a nudge) is refused again. End the session here (refusal.py).
+                        self._end_reason, self._end_detail = "model_refusal", self._turn_end_detail
+                        break
         except Exception as exc:
             if not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
                 self._end_reason, self._end_detail = classify_error(exc)

@@ -58,6 +58,13 @@ from . import board
 from . import live_agents
 
 log = logging.getLogger("openai_adapter")
+
+
+class ModelRefusalError(RuntimeError):
+    """The provider's safety system refused the response (finish_reason content_filter / a structured refusal).
+    Never retried; classified as end_reason 'model_refusal' (live_agents.classify_error, refusal.py)."""
+
+
 Publish = Callable[[dict], Awaitable[None]]
 
 # Per-turn tool-round bound. By default an own-loop turn is UNCAPPED (parity with the Claude runtime, whose
@@ -173,7 +180,10 @@ def is_retryable(exc: BaseException) -> bool:
     """Transient provider failure worth retrying: connection errors/timeouts, a dropped stream, 408/409/429,
     5xx. NOT auth/permission/bad-request (retrying can't fix those) and not an exhausted quota (a 429 that
     says insufficient_quota will fail identically forever)."""
-    if isinstance(exc, asyncio.CancelledError):
+    if isinstance(exc, (asyncio.CancelledError, ModelRefusalError)):
+        return False
+    from . import refusal as _refusal
+    if _refusal.is_model_refusal(_exc_text(exc)):  # a safety refusal is refused again on retry
         return False
     if isinstance(exc, (openai.APITimeoutError, openai.APIConnectionError)):
         return True
@@ -1041,6 +1051,8 @@ class OpenAIAgent:
         )
         content = ""
         reasoning_acc = ""  # DeepSeek: the assistant's reasoning_content for THIS turn (must be echoed back next turn)
+        refusal_acc = ""    # OpenAI structured refusal text (delta.refusal)
+        finish = ""
         tcs: dict[int, dict] = {}
         async for chunk in stream:
             if self._stop or self._stop_turn:
@@ -1056,9 +1068,13 @@ class OpenAIAgent:
                 await self._emit_usage(chunk.usage)
             if not chunk.choices:
                 continue
+            finish = str(getattr(chunk.choices[0], "finish_reason", None) or finish or "")
             delta = chunk.choices[0].delta
             if delta is None:
                 continue
+            ref = getattr(delta, "refusal", None)
+            if isinstance(ref, str) and ref:
+                refusal_acc += ref
             reasoning = getattr(delta, "reasoning_content", None)
             if reasoning:
                 reasoning_acc += reasoning
@@ -1075,6 +1091,11 @@ class OpenAIAgent:
                     slot["name"] = tc.function.name
                 if tc.function and tc.function.arguments:
                     slot["args"] += tc.function.arguments
+        if not (self._stop or self._stop_turn) and (finish == "content_filter" or (refusal_acc and not content
+                                                                                    and not tcs)):
+            # The provider's SAFETY system stopped / refused the response: terminal for this agent (refusal.py).
+            raise ModelRefusalError(f"content_filter: the provider's safety system refused the response"
+                                    + (f" - {refusal_acc.strip()[:200]}" if refusal_acc.strip() else ""))
         return content, tcs, reasoning_acc
 
     def _reasoning_kwargs(self) -> dict:

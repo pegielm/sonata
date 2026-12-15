@@ -12,7 +12,7 @@ type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 
 export type EndReason =
   | "completed" | "stopped" | "paused" | "rate_limit" | "overloaded" | "model_error" | "turn_cap" | "budget"
-  | "give_up" | "error";
+  | "give_up" | "model_refusal" | "error";
 
 const END_REASON: Record<string, { label: string; tone: Tone; help: string }> = {
   completed: { label: "Completed", tone: "success", help: "The agent finished its task." },
@@ -28,6 +28,14 @@ const END_REASON: Record<string, { label: string; tone: Tone; help: string }> = 
   turn_cap: { label: "Step limit reached", tone: "warning", help: "The agent used all the steps of its turn." },
   budget: { label: "Budget used up", tone: "danger", help: "A token or time budget stopped the agent." },
   give_up: { label: "Gave up", tone: "warning", help: "The agent concluded it could not make progress." },
+  model_refusal: {
+    label: "Refused by model safety",
+    tone: "danger",
+    help:
+      "The model provider's safety system refused this agent's turn. Sonata ended the agent instead of retrying " +
+      "(the same conversation would be refused again); the rest of the pipeline continued. Review the transcript " +
+      "and re-run the stage on another model or with a narrower task if the work is still needed.",
+  },
   error: { label: "Error", tone: "danger", help: "The agent ended on an error." },
 };
 
@@ -82,7 +90,7 @@ export function pipelineIdleText(idle: PipelineIdle | null | undefined, running:
 
 /** The agent to open from the banner: the one that ended most recently for a reason that needs attention. */
 export function stalledAgent(sessions: Session[]): Session | null {
-  const needs = new Set(["rate_limit", "overloaded", "model_error", "turn_cap", "budget", "give_up", "error"]);
+  const needs = new Set(["rate_limit", "overloaded", "model_error", "turn_cap", "budget", "give_up", "model_refusal", "error"]);
   const stalled = sessions.filter((s) => !s.closed && (s.kind ?? "agent") === "agent" && (needs.has(s.endReason ?? "") || s.status === "error"));
   return stalled.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0] ?? null;
 }

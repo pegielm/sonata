@@ -99,6 +99,8 @@ def resumable() -> list[dict]:
     for doc in db.all(_META):
         if doc.get("closed") or doc.get("paused"):
             continue
+        if doc.get("end_reason") == "model_refusal":
+            continue  # the provider's safety system refused it: resuming it would be refused again (refusal.py)
         if not (doc.get("token") or doc.get("msg_count") or doc.get("messages")):
             continue  # `messages` kept for legacy docs written before the metadata/history split
         out.append({k: doc.get(k) for k in ("session_id", "pentest_id", "name", "role", "kind", "runtime",

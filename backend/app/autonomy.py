@@ -108,7 +108,7 @@ RISKY_CATEGORIES = frozenset({"destructive", "privilege", "persistence", "system
 # Classified agent end reasons. The runtimes stamp `end_reason` on done/status events + AGENT_META;
 # we consume it and fall back to parsing the error text when it is absent.
 END_REASONS = frozenset({"rate_limit", "overloaded", "model_error", "network", "turn_cap", "budget", "stopped",
-                         "completed", "give_up"})
+                         "completed", "give_up", "model_refusal"})
 # Transient reasons get an exponential backoff + resume of the SAME session — never a 'give_up'.
 TRANSIENT_END_REASONS = frozenset({"rate_limit", "overloaded", "network"})
 # Backoff schedule (seconds) for a transient end: 30s, 60s, 2m, 5m, then a 10m cap. Jitter added on top.
@@ -897,6 +897,9 @@ def classify_end_reason(end_reason: str | None, error_text: str = "") -> str:
     if r in END_REASONS:
         return r
     t = str(error_text or "")
+    from . import refusal as _refusal
+    if _refusal.is_model_refusal(t):  # a safety refusal is terminal — never a transient to back off and resume
+        return "model_refusal"
     if _RATE_LIMIT_RE.search(t):
         return "rate_limit"
     if _OVERLOADED_RE.search(t):
@@ -957,6 +960,8 @@ def decide(s: dict, p: dict, now: float) -> Action | None:
     # TRANSIENT MODEL ERROR: a session that ENDED on rate_limit / overloaded / network is resumed on
     # the SAME session after an exponential backoff — never 'give_up'. Checked BEFORE the give_up branches.
     er = classify_end_reason(s.get("end_reason"), s.get("error_text") or "")
+    if er == "model_refusal":
+        return None  # the provider's safety system refused it: never nudged, continued or resumed (refusal.py)
     if is_transient(er) and st in ("idle", "done", "error") and not s.get("live"):
         if int(s.get("retry_attempts") or 0) >= MAX_TRANSIENT_RETRIES:
             return None  # exhausted — leave it for the operator (dead-pipeline detector will alarm), never give up

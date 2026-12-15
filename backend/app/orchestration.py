@@ -724,6 +724,10 @@ async def launch_agent(
     # resets (capped by the run's deadline) instead of being concluded / treated as finished (ratelimit.py).
     from . import ratelimit as _ratelimit
     _ratelimit.attach(agent, pid)
+    # model safety refusal: terminal for this agent — recorded, latched as stopped (nothing re-drives it, not
+    # even the conclude fallback above) and ended; the pipeline continues (refusal.py). Outermost observer.
+    from . import refusal as _refusal
+    _refusal.attach(agent, pid)
     register_live(agent)
     # LINEAGE: a RE-LAUNCH of an existing session (resume_session, or any re-entry that reuses the
     # session_id) carries NO parent_id / context / refs, so the second `spawned` event would blank the agent

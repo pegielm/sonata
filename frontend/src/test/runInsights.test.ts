@@ -22,6 +22,13 @@ describe("end reason", () => {
     expect(endReasonMeta(session({ id: "a", endReason: "error", status: "running" }))).toBeNull();
     expect(endReasonMeta(session({ id: "a" }))).toBeNull();
   });
+  it("labels a model safety refusal as terminal and surfaces it in the banner", () => {
+    const meta = endReasonMeta(session({ id: "r", endReason: "model_refusal", endDetail: "safeguards flagged this message" }))!;
+    expect(meta).toMatchObject({ label: "Refused by model safety", tone: "danger" });
+    expect(meta.help).toMatch(/ended the agent instead of retrying/);
+    expect(meta.help).toMatch(/safeguards flagged this message$/);
+    expect(stalledAgent([session({ id: "r", endReason: "model_refusal", endedAt: 5 })])?.id).toBe("r");
+  });
   it("reads a retry-after from the detail and counts it down", () => {
     expect(retryAfterSeconds("429 Too Many Requests, retry-after: 30")).toBe(30);
     expect(retryAfterSeconds("overloaded; retry in 2 min")).toBe(120);

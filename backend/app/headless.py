@@ -44,6 +44,7 @@ from typing import Any, Awaitable, Callable
 
 from . import autonomy as _autonomy
 from . import ratelimit as _ratelimit
+from . import refusal as _refusal
 
 # ---- gate policy: lives in autonomy.py (shared with the server) -----------------------------------
 
@@ -375,6 +376,11 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
             _work()
         elif kind == "status":
             sessions.setdefault(sid, {})["state"] = ev.get("state")
+            if ev.get("end_reason") == _refusal.END_REASON and not sessions[sid].get("refused"):
+                sessions[sid]["refused"] = True
+                log(f"REFUSED[{sid[:6]}] model safety refusal - agent {sessions[sid].get('role') or '?'} "
+                    f"({sessions[sid].get('name') or sid[:6]}) ended, not retried; the pipeline continues "
+                    f"({_clip(str(ev.get('end_detail') or ''), 160)})")
             # a stage idle on a provider rate limit is backing off (ratelimit.py) — not finished, never released
             rate_limited = str(ev.get("end_reason") or "") in _ratelimit.TRANSIENT
             if cfg.release_finished and not rate_limited and _releasable(sessions.get(sid) or {}, ev.get("state")):
@@ -560,6 +566,16 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     if rl_blocked:
         summary["rate_limited"] = {"sessions": rl_blocked}
     _ratelimit.forget_pentest(pid)
+    # Agents the model provider's safety system refused (refusal.py): ended, never retried — listed so the
+    # operator can review them; the run itself is not failed by them.
+    refused = _refusal.refused(pid)
+    summary["model_refusals"] = {"count": len(refused), "sessions": [
+        {"session_id": rsid, "role": (sessions.get(rsid) or {}).get("role"),
+         "name": (sessions.get(rsid) or {}).get("name"), "detail": row.get("detail") or ""}
+        for rsid, row in refused.items()]}
+    if refused:
+        log(f"warning: {len(refused)} agent(s) ended on a model safety refusal - see summary.json model_refusals")
+    _refusal.forget_pentest(pid)
     summary["findings"]["unvalidated"] = len(_safe_list(lambda: _vc.unvalidated(pentest)))
     _write_outputs(out_dir, base, findings, data_rows, summary)
 
