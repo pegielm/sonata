@@ -19,6 +19,7 @@ from .prompts import (  # shared prose: RE toolchain + the CTF-swarm blackboard/
     CTF_DISCIPLINE,
     CTF_HITL,
     EXPLOIT_COMPLETION,
+    HOST_BOUNDARY,
     LOOT_PROMPT,
     PENTEST_BOARD,
     SETUP_SYSTEM_PROMPT,
@@ -410,6 +411,7 @@ ROLES: dict[str, Role] = {
             "validator per finding — if a validator is already live on a surface, the platform hands your new "
             "finding ids to it instead of spawning a clone. (See the 'ADVANCING THE PIPELINE' gating below.)\n"
             + EXPLOIT_COMPLETION
+            + HOST_BOUNDARY
             + PENTEST_BOARD
             + LOOT_PROMPT
         ),
@@ -596,7 +598,8 @@ ROLES: dict[str, Role] = {
             "ADMIN panel — a flag "
             "often lives there). Admin / elevated access → hunt the next vulnerability it unlocks (file "
             "upload, template/command injection, insecure deserialization → RCE — a second flag often comes "
-            "from RCE). Follow the chain objective-deep: foothold → escalation → RCE. Record EACH link as its "
+            "from RCE). Follow the chain objective-deep: foothold → in-app privilege escalation → RCE (inside the "
+            "target application — see HOST BOUNDARY). Record EACH link as its "
             "own finding with its own evidence, and record_loot every foothold / cred / secret / session / "
             "file-read / RCE primitive (engagement-wide) so siblings build on them. Capture any flag VERBATIM "
             "in your evidence. Do not stop at the first PoC while the engagement's objectives (admin access, "
@@ -617,6 +620,7 @@ ROLES: dict[str, Role] = {
             "'code-analysis') pointed at it — reading the real code turns a black-box app white-box and usually "
             "unlocks the deeper chain. Use ask_user before anything intrusive against a real/production target.\n"
             + EXPLOIT_COMPLETION
+            + HOST_BOUNDARY
             + PENTEST_BOARD
             + LOOT_PROMPT
         ),
@@ -976,6 +980,7 @@ _BB_HUNTER_PROMPT = (
     "validator gets a descriptive name and `refs` set to that finding's exact title.\n"
     + BINARY_TOOLCHAIN
     + EXPLOIT_COMPLETION
+    + HOST_BOUNDARY
     + PENTEST_BOARD
     + LOOT_PROMPT
 )

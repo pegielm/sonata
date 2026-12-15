@@ -14,7 +14,10 @@ so we reuse the EXACT code paths the REST/WS layer wraps, minus the HTTP shell. 
 
 HUMAN GATES (no operator present) — ONE implementation shared with the server (autonomy.py `headless_policy`):
   * `never` (default) — DENY every permission request; answer ask_user with a fixed "proceed autonomously" line
-               (or, with --instructions, the standing-instructions fallback answer).
+               (or, with --instructions, the standing-instructions fallback answer). A question that asks for
+               APPROVAL / an escalation (autonomy.is_escalation_request: an approval ask, post-exploitation of the
+               host running the target, a destructive action) is REFUSED instead (autonomy.ESCALATION_REFUSED),
+               under every --approve value except `all`, unless the standing instructions pre-authorize it.
   * `safe`   — the server's ASSISTED policy: approve only what autonomy.classify_permission calls safe
                (command policy allows it, no legacy sudo/destructive pattern, hosts in scope, GET/HEAD/OPTIONS);
                deny the rest (there is no human to escalate to).
@@ -188,7 +191,11 @@ async def _resolve_gate(ev: dict, policy: str, log: _Logger, pentest: dict | Non
     if kind == "ask_user":
         d = _autonomy.decide_question(str(ev.get("question") or ""), gp)
         broker.resolve(rid, {"answer": d.answer})
-        log(f"ask_user[{ev.get('session_id','?')[:6]}] -> autonomous answer")
+        if d.answer == _autonomy.ESCALATION_REFUSED:
+            log(f"ask_user[{ev.get('session_id','?')[:6]}] -> REFUSED (approval / escalation request, no operator "
+                "present; pre-authorize with --approve all or standing instructions)")
+        else:
+            log(f"ask_user[{ev.get('session_id','?')[:6]}] -> autonomous answer")
         return
     # permission_request
     from . import sandbox as _sbx

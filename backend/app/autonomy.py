@@ -90,6 +90,13 @@ NUDGE_TEXT = ("You appear stalled. Summarise where you are, then either continue
               "record results and finish.")
 NO_OPERATOR = "No operator is available; decide yourself within scope and continue."
 HEADLESS_ANSWER = "No operator is present; proceed autonomously within scope, do not wait."
+# The headless answer to a question that asks for approval / escalation (see `is_escalation_request`) when no
+# operator is present and nothing pre-authorized it: never a generic "proceed".
+ESCALATION_REFUSED = (
+    "Not approved: no operator is present to approve this. Stay within the target application: no privilege "
+    "escalation, pivoting, persistence, credential harvesting or other post-exploitation of the host running the "
+    "target, and no destructive actions. Record what you proved (and that this step was NOT approved or "
+    "attempted), then continue with other in-scope work.")
 CONTINUE_WITHOUT_HUMAN = (
     "This question needs the human operator and has been escalated to them; they will message you when they can. "
     "Do NOT wait: continue any other in-scope work that does not depend on it, record what you are blocked on, and "
@@ -623,7 +630,7 @@ _ASK_SHAPE_RE = re.compile(
     r"\bdo you have (?:the|an?|any|valid)\b|\bmay i have\b|\bwhere (?:can|do) i (?:get|find|obtain)\b|"
     r"\bhow (?:do|can) i (?:log ?in|authenticate|get (?:a|the|an) (?:password|credential|token|key))\b)", re.I)
 _DESTRUCTIVE_Q_RE = re.compile(
-    r"\b(delet\w*|drop\s+(?:the\s+)?(?:table|database|schema)|destroy\w*|wip(?:e|ing)\w*|truncat\w*|rm\s+-rf|"
+    r"\b(delet\w*|drop\s+(?:the\s+)?(?:\w+\s+)?(?:table|database|schema)|destroy\w*|wip(?:e|ing)\w*|truncat\w*|rm\s+-rf|"
     r"shut\s*down|reboot\w*|irreversibl\w*|denial[- ]of[- ]service|d?dos|flood\w*|lock(?:ing)?[- ]?out|"
     r"overwrit\w*|production data|real (?:user|customer) data|exfiltrat\w*|ransom\w*)\b", re.I)
 _SCOPE_Q_RE = re.compile(
@@ -646,7 +653,54 @@ _DECISION_Q_RE = re.compile(
     r"(\bshould i\b|\bshall i\b|\bdo you want\b|\bwhich\b|\bwhether\b|\bprefer\b|\bok to\b|\bokay to\b|"
     r"\bproceed\b|\bnext\b|\?$)", re.I)
 
-QUESTION_CATEGORIES = ("credential", "environment", "destructive", "scope", "decision", "other")
+# APPROVAL / ESCALATION: the agent asks the operator to APPROVE a step, or the step it asks about goes beyond
+# proving the target application's own vulnerability — onto the machine hosting it (privilege escalation,
+# docker/sudo abuse, credential harvesting, persistence, pivoting / lateral movement). Such a question is never
+# answered with a generic "proceed": headless refuses it, the server leaves it waiting for the operator.
+_EXPLICIT_APPROVAL_RE = re.compile(
+    r"blocked[- ]for[- ]escalation|\bapprov(?:e|al|als)\b|\bpermission\b(?!\s+(?:denied|error|bits|issue|problem))|"
+    r"\bauthori[sz]e\b|\bsign[- ]off\b|\bgo[- ]ahead\b|\bgreen[- ]?light\b", re.I)
+_HOST_ESCALATION_RE = re.compile(
+    r"\bprivilege[- ]escalation\b|\bprivesc\b|\bescalat\w*\s+(?:to\s+root|privileges?|to\s+the\s+host)|"
+    r"\b(?:become|gain|get|obtain)\w*\s+root\b|\broot\s+(?:shell|access|privileges?|on\s+the\s+host)\b|\buid=0\b|"
+    r"\bsudo\s+-[a-z]*[ln]|\bsudo\s+(?:policy|rights|access|group)|\bsudoers\b|\b(?:in|via|through|abuse\w*)\s+the\s+"
+    r"(?:docker|sudo|lxd|disk)\s+group\b|\b(?:docker|sudo|lxd)\s+group\b|docker\.sock\b|\bdocker\s+(?:run|exec|images|ps)\b|"
+    r"-v\s*/:/|\bmount\w*\s+(?:the\s+)?host\b|\bhost\s+(?:os|operating\s+system|file\s*system|machine|kernel)\b|"
+    r"\bunderlying\s+host\b|\bhost[- ]level\b|\bthe\s+host\s+(?:itself|running|behind|that\s+runs)\b|"
+    r"\bpost[- ]exploitation\b|\bpivot\w*\b|\blateral(?:ly|\s+movement)\b|\bpersisten(?:ce|t\s+access)\b|"
+    r"\bbackdoor\w*|\breverse\s+shell\b|\bbind\s+shell\b|\bimplant\w*\b|\bauthorized_keys\b|\bcrontab\b|"
+    r"/etc/shadow\b|\bcredential\s+(?:harvest\w*|dump\w*)|\bharvest\w*\s+(?:credentials|creds|secrets|keys)\b|"
+    r"\bdump\w*\s+(?:the\s+)?(?:credentials|creds|password\s+hashes|ssh\s+keys)\b|\bmimikatz\b|"
+    r"\b(?:other|internal|adjacent)\s+(?:hosts|machines|systems|networks?)\b", re.I)
+# Standing instructions that PRE-AUTHORIZE post-exploitation (an explicit, un-negated grant).
+_ESC_TOPIC = (r"(?:post[- ]exploitation|privilege[- ]escalation|privesc|escalat\w*|pivot\w*|lateral\s+movement|"
+              r"persistence|host\s+compromise|(?:compromise|root)\s+(?:of\s+)?the\s+host)")
+_ESC_GRANT_RE = re.compile(
+    _ESC_TOPIC + r"[^.\n;]{0,60}?\b(?:is\s+|are\s+)?(?:allowed|authori[sz]ed|permitted|approved|in[- ]scope|ok|okay)\b"
+    r"|\b(?:allow|authori[sz]e|permit|approve)\w*\b[^.\n;]{0,40}?" + _ESC_TOPIC, re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|no|never|don'?t|do\s+not|isn'?t|aren'?t|without|forbid\w*|prohibit\w*)\b", re.I)
+
+
+def is_escalation_request(question: str) -> bool:
+    """Does this ask_user question request APPROVAL / an escalation that must not be auto-approved: an explicit
+    approval / permission ask, post-exploitation of the host running the target (privilege escalation, docker/
+    sudo abuse, credential harvesting, persistence, pivoting / lateral movement), or a destructive action?"""
+    q = str(question or "")
+    return bool(_EXPLICIT_APPROVAL_RE.search(q) or _HOST_ESCALATION_RE.search(q) or _DESTRUCTIVE_Q_RE.search(q))
+
+
+def escalation_preauthorized(standing: str = "", *, approve_all: bool = False) -> bool:
+    """Did the operator pre-authorize escalations? `sonata engage --approve all`, or standing instructions that
+    explicitly grant post-exploitation / privilege escalation / pivoting (a negated mention does not count)."""
+    if approve_all:
+        return True
+    for m in _ESC_GRANT_RE.finditer(str(standing or "")):
+        if not _NEGATION_RE.search(m.group(0)):
+            return True
+    return False
+
+
+QUESTION_CATEGORIES = ("escalation", "credential", "environment", "destructive", "scope", "decision", "other")
 
 
 def is_credential_request(question: str) -> bool:
@@ -659,6 +713,8 @@ def classify_question(question: str, standing: str = "") -> str:
     """One of QUESTION_CATEGORIES. Environment blockers and scope/legal are checked before a
     credential request so 'the vault is down' never reads as 'asking for the vault password'."""
     q = str(question or "")
+    if (_EXPLICIT_APPROVAL_RE.search(q) or _HOST_ESCALATION_RE.search(q)) and not escalation_preauthorized(standing):
+        return "escalation"
     if _ENV_Q_RE.search(q):
         return "environment"
     if _DESTRUCTIVE_Q_RE.search(q):
@@ -756,10 +812,24 @@ def fallback_answer(standing: str = "", *, headless: bool = False) -> str:
     return f"Operator's standing instructions: {s}\n{NO_OPERATOR}"
 
 
+def _escalation_needs_operator(question: str, policy: GatePolicy) -> bool:
+    return is_escalation_request(question) and not escalation_preauthorized(
+        policy.instructions, approve_all=policy.no_human and policy.auto_approve_risky)
+
+
 def decide_question(question: str, policy: GatePolicy, *, overseer_live: bool = False) -> GateDecision:
+    """An approval / escalation request (`is_escalation_request`) is never answered with a generic "proceed":
+    with no operator (headless) it is REFUSED unless pre-authorized (`--approve all` / standing instructions);
+    on the server it waits for the operator ("human") whatever the autonomy level."""
+    esc = _escalation_needs_operator(question, policy)
     if policy.no_human:
+        if esc:
+            return GateDecision("answer", by="policy", reason="approval / escalation request; no operator present",
+                                answer=ESCALATION_REFUSED)
         return GateDecision("answer", by="standing-instructions" if policy.instructions else "policy",
                             reason="no operator present", answer=fallback_answer(policy.instructions, headless=True))
+    if esc:
+        return GateDecision("human", reason="approval / escalation request — only the operator can approve it")
     if not policy.auto_answer_questions:
         return GateDecision("human", reason=policy.level)
     why = needs_human(question, policy.instructions)
@@ -773,6 +843,8 @@ def decide_question(question: str, policy: GatePolicy, *, overseer_live: bool = 
 
 def forward_question(p: dict | None, question: str) -> bool:
     """Should this question be forwarded to the overseer? (Not when autonomy escalates it to the human.)"""
+    if is_escalation_request(question) and not escalation_preauthorized(instructions(p)):
+        return False  # an approval / escalation request is the OPERATOR's decision, never the overseer's
     return not (auto_answer_on(p) and needs_human(question, instructions(p)))
 
 
@@ -1332,6 +1404,20 @@ async def handle_gate(ev: dict) -> GateDecision | None:
         _PENDING[rid] = {"request_id": rid, "session_id": sid, "pentest_id": pid, "kind": "question",
                          "summary": short, "since": now}
         return GateDecision("human", reason=decision_reason)
+
+    # APPROVAL / ESCALATION REQUEST: never auto-answered (not from loot, standing instructions or the overseer) —
+    # it WAITS for the operator, whatever the autonomy level, unless the standing instructions pre-authorize it.
+    if cat == "escalation":
+        _PENDING[rid] = {"request_id": rid, "session_id": sid, "pentest_id": pid, "kind": "question",
+                         "summary": short, "since": now}
+        if auto_answer_on(p) or lvl != "supervised":
+            bump(pid, "escalated")
+        await _note(sid, f"waiting for the operator — approval / escalation request (never auto-answered): {short}",
+                    pid)
+        append_log(pid, {"session": sid, "kind": "question", "decision": "escalated",
+                         "reason": "approval / escalation request", "by": "policy", "summary": short,
+                         "category": cat})
+        return GateDecision("human", reason="approval / escalation request — only the operator can approve it")
 
     # REPEAT DETECTION: the same / near-same question from this agent AFTER we already auto-answered
     # it escalates to the operator with the history — never a third identical auto-answer.

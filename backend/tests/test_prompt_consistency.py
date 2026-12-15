@@ -274,3 +274,18 @@ def test_live_mapping_roles_record_as_they_go_and_hand_off_early():
     assert "RECORD AS YOU GO" in recon and "HAND OFF by about" in recon
     hunter = role_for("vulnerability-researcher", "bugbounty").prompt
     assert "REPORT AS YOU GO" in hunter
+
+
+def test_active_testing_roles_keep_exploitation_inside_the_target_app():
+    # A validator holding RCE on the target went after the machine running it (sudo -l, docker images). The
+    # pentest / bug-bounty active-testing roles carry the HOST BOUNDARY rule; the CTF solver (where rooting the
+    # box is usually the objective) does not.
+    from app.prompts import HOST_BOUNDARY
+
+    for mode in ("pentest", "bugbounty"):
+        for key in ("vulnerability-researcher", "validator"):
+            text = role_for(key, mode).prompt
+            assert HOST_BOUNDARY in text, (key, mode)
+    assert "EXPLICIT approval" in HOST_BOUNDARY and "proceed autonomously" in HOST_BOUNDARY
+    assert "privilege escalation" in HOST_BOUNDARY and "pivoting" in HOST_BOUNDARY
+    assert HOST_BOUNDARY not in role_for("solver", "ctf").prompt

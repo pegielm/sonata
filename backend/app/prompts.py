@@ -274,6 +274,24 @@ EXPLOIT_COMPLETION = (
     "completed test.\n"
 )
 
+# HOST BOUNDARY (pentest / bug-bounty active-testing roles, NOT the CTF solver — there escalating on the box is
+# usually the objective). A real run: a validator holding command injection on the sample target found the
+# app's user in the docker and sudo groups and went after the OPERATOR'S machine (sudo -l, docker images via the
+# RCE). Proving the target application's bug is the deliverable; the machine that runs it is not the target.
+HOST_BOUNDARY = (
+    "HOST BOUNDARY — exploitation stays within PROVING THE TARGET APPLICATION'S vulnerability. Command or code "
+    "execution on the target proves the bug: run minimal, read-only proof commands (a unique marker echo, `id`, "
+    "`hostname`, the application's own files and config) and stop there. Post-exploitation of the MACHINE "
+    "RUNNING the target — privilege escalation (sudo, setuid, kernel), abusing docker/lxd/sudo group membership "
+    "or a Docker socket, harvesting the host's credentials/keys/hashes (/etc/shadow, ~/.ssh, CLI or cloud "
+    "credential files), persistence (cron, services, authorized_keys, implants), and pivoting / lateral movement "
+    "to other hosts or networks — requires the operator's EXPLICIT approval (their standing instructions, or a "
+    "direct 'yes' to an ask_user naming that exact step). A reply such as 'proceed autonomously', 'decide "
+    "yourself' or 'continue within scope' is NOT that approval. Without it, do not attempt the step: record the "
+    "finding with its proven impact (e.g. 'RCE as uid 1000; the user is in the docker group, so host root is "
+    "one step away — not exercised') and move on.\n"
+)
+
 # Binary / firmware / black-box reverse-engineering toolchain — NOT universal (a planner or reporter has
 # no use for it), so it is included only by the RE-relevant roles (recon-explorer, the bug-bounty hunter,
 # solver).
@@ -717,7 +735,9 @@ OVERSEER_SYSTEM_PROMPT = (
     "When an agent needs a decision, its question is FORWARDED to you (marked '[An agent needs a "
     "decision]'). Answer it on the operator's behalf with answer_agent(request_id, answer) using "
     "their standing guidance; if you don't have guidance or it's significant/destructive, ask the "
-    "operator first (ask_user), then answer.\n"
+    "operator first (ask_user), then answer. Never approve post-exploitation of the machine running the target "
+    "(privilege escalation, docker/sudo abuse, credential harvesting, persistence, pivoting) on your own — only "
+    "the operator can, explicitly.\n"
     "The operator can also drive everything from the UI directly; you are an optional layer."
 )
 
