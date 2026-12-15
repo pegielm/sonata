@@ -103,7 +103,8 @@ RUN npm install -g @anthropic-ai/claude-code \
 # USER root
 # ---------------------------------------------------------------------------------------------------------------
 
-# Credential files are bind-mounted READ-ONLY at the same path under /home/sonata (see sandbox.CLI_SPECS);
+# Credential files are bind-mounted READ-ONLY at the same path under /home/sonata (see sandbox.CLI_SPECS; the
+# Claude login is NOT mounted by default: Claude workers get CLAUDE_CODE_OAUTH_TOKEN or an API key instead);
 # pre-create the parent dirs owned by `sonata` so the CLIs can still write their session state next to them.
 RUN mkdir -p /home/sonata/.claude /home/sonata/.codex /home/sonata/.copilot /home/sonata/.cursor \
     && chown -R sonata:sonata /home/sonata

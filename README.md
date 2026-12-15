@@ -280,7 +280,9 @@ command-line flags (`sonata --host H --port N`), not environment variables.
 | `SONATA_SANDBOX_READONLY_ROOT` | off | `1` makes the container root filesystem read-only by default (with writable tmpfs mounts). |
 | `SONATA_SANDBOX_HOME` | `/home/sonata` | Home directory of agent CLIs inside the container. |
 | `SONATA_SANDBOX_CREDS` | unset | `none` disables every CLI credential-file mount into the container. |
-| `SONATA_SANDBOX_CREDS_<RUNTIME>` | per runtime | Comma-separated credential files (relative to your home directory) to mount for one runtime, or `none`. |
+| `SONATA_SANDBOX_CREDS_<RUNTIME>` | per runtime | Comma-separated credential files (relative to your home directory) to mount for one runtime, or `none`. For Claude nothing is mounted by default; `mount` restores the read-only login mount (risky, see [Docker sandbox authentication](#docker-sandbox-authentication)). |
+| `CLAUDE_CODE_OAUTH_TOKEN` | unset | Long-lived Claude token (`claude setup-token`) for Claude workers in the Docker sandbox. |
+| `SONATA_CLAUDE_TOKEN_FILE` | unset | Path of a file holding that token, read each time a worker starts. Keep it `chmod 600`. |
 | `SONATA_SANDBOX_NATIVE`, `SONATA_SANDBOX_NATIVE_<RUNTIME>` | on | `0` stops all CLI-based runtimes, or one of them, from running inside the container. |
 | `SONATA_CONTAINER_CLI` | `docker` | Container CLI to drive, for example `podman`. |
 | `SONATA_SANDBOX_RUNTIME` | automatic | OCI runtime for sandbox containers (`--runtime`), for example `runsc`. Unset: full-control containers use `runsc` (gVisor) when the engine has it, other containers the engine default. Set it to `runc` to opt out of gVisor. |
@@ -839,7 +841,7 @@ Each runtime then gets back only the credential it needs to authenticate, passed
 
 | Runtime | Gets | Its shells |
 |---|---|---|
-| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` if set | The CLI scrubs Anthropic and cloud credentials (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`) |
+| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` if set (in the Docker sandbox also a token stored in sonata, see [Docker sandbox authentication](#docker-sandbox-authentication)) | The CLI scrubs Anthropic and cloud credentials (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`) |
 | Codex | `OPENAI_API_KEY` / `CODEX_API_KEY` if set | Codex's default shell environment policy drops `*KEY*` / `*TOKEN*` variables |
 | Copilot | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN` if set | Not scrubbed by the CLI |
 | Cursor | `CURSOR_API_KEY` if set | Not scrubbed by the CLI |
@@ -909,11 +911,57 @@ The container:
 - drops all capabilities except `NET_RAW` and `NET_BIND_SERVICE`
 - sets `no-new-privileges`
 - applies memory and process limits
-- mounts only the workspace, plus the CLI runtimes' credential files as read-only
+- mounts only the workspace, plus read-only credential files of the runtimes that need one (Codex's
+  `~/.codex/auth.json`; never your Claude login, see below)
 
-An agent inside the container **can read** the mounted credential file (for example
-`~/.claude/.credentials.json`) and any API key forwarded to its runtime. Use a dedicated, spend-capped
-key or login for sandboxed workers, or set `SONATA_SANDBOX_CREDS=none` and authenticate with an env key.
+An agent inside the container **can read** any mounted credential file and any API key or token
+forwarded to its runtime. Use a dedicated, spend-capped key or token for sandboxed workers, or set
+`SONATA_SANDBOX_CREDS=none` and authenticate with an env key.
+
+#### Docker sandbox authentication
+
+Claude workers in the Docker sandbox do **not** get your Claude login. The Claude CLI refreshes its login
+with a single-use refresh token. With `~/.claude/.credentials.json` mounted read-only, the CLI in the
+container used the refresh token but could not save the new one, and your login on the host stopped
+working ("OAuth session expired and could not be refreshed"). Sandboxed Claude workers therefore use a
+long-lived token or an API key instead:
+
+1. Create a token on the host: run `claude setup-token` and sign in. It prints a long-lived token for your
+   Claude subscription.
+2. Give it to sonata, one of (the first one found is used):
+   - the environment variable `CLAUDE_CODE_OAUTH_TOKEN` when you start sonata (also for `sonata engage`
+     and `sonata preflight`);
+   - **Settings → Connections → Claude long-lived token (for Docker workers)**. The field is write-only:
+     the token is stored encrypted and the API only reports whether one is set. Tick **Remove the stored
+     token** and save to delete it;
+   - a file named by `SONATA_CLAUDE_TOKEN_FILE`, read each time a worker starts. sonata warns when the file
+     is readable by other users (`chmod 600` it).
+3. Start the engagement. Preflight shows "Claude long-lived token configured" (the token is never shown).
+
+An `ANTHROPIC_API_KEY` (or a Claude gateway connection's key, or `CLAUDE_CODE_USE_BEDROCK` /
+`CLAUDE_CODE_USE_VERTEX`) works as well and takes precedence; the token is then not passed into the
+container. With neither, sandboxed Claude workers are refused with a message that says how to fix it,
+and preflight reports an error.
+
+How the token is handled: it reaches the container only as an environment variable of the Claude CLI's
+`docker exec`, passed by name (`-e CLAUDE_CODE_OAUTH_TOKEN`). It is not in any `docker` command line, the
+container's configuration (`docker inspect`), logs, events, transcripts or preflight output. Agents
+inside the container **can read it**, like any credential given to their runtime, so treat it as exposed
+to the engagement. Revoke a token you no longer trust in your Claude account settings
+on claude.ai, then create a new one and replace it in sonata. Host runs (sandbox off) are unchanged: they use your normal Claude login, and a
+token stored in sonata is not applied to them. A `CLAUDE_CODE_OAUTH_TOKEN` in sonata's own environment
+still reaches host runs, because the Claude CLI reads that variable itself.
+
+Before the CLI starts, sonata removes any `/home/sonata/.claude/.credentials.json` in the container (in
+full-control mode the CLI runs as root with `HOME=/home/sonata`), so only the token or key is used.
+
+If you want the old behaviour anyway, set `SONATA_SANDBOX_CREDS_CLAUDE=mount`. It mounts your login file
+read-only again when no token or API key is configured. **This can log you out on the host** whenever the
+CLI in the container refreshes the login.
+
+The other runtimes: Copilot and Cursor get no credential file (env tokens only). Codex mounts
+`~/.codex/auth.json` read-only by default; with a ChatGPT login that file also holds a refresh token, so the
+same problem may apply. Prefer `OPENAI_API_KEY` for Codex workers, or set `SONATA_SANDBOX_CREDS_CODEX=none`.
 
 The Docker socket is never mounted. If Docker is unavailable, commands are refused rather than run on the
 host. `sandbox_network` selects `bridge` (default), `none` or `host`. With `sandbox_strict` on, sonata
@@ -977,8 +1025,9 @@ otherwise):
 - The host network is refused with full control (use `bridge` or `none`).
 - Memory and process limits, `--ulimit nofile=65536`, no core dumps, and an optional disk quota
   (`SONATA_SANDBOX_DISK`).
-- Only the workspace (read-write) and the CLI credential files (read-only) are mounted. The Docker socket
-  is never mounted. The API token is never passed into the container.
+- Only the workspace (read-write) and the CLI credential files (read-only; for Claude none, see
+  [Docker sandbox authentication](#docker-sandbox-authentication)) are mounted. The Docker socket is never
+  mounted. The API token is never passed into the container.
 
 **Approvals.** For a command that runs inside the full-control container (an agent's shell tool, the
 Claude and Copilot CLIs' shell), the command-policy rules that only protect your machine are relaxed and
@@ -989,7 +1038,7 @@ files), system changes, process kills, `curl … | sh` installers, and deletes o
 - the engagement scope: out-of-scope or unknown destinations, including package mirrors you named in the
   command (use `auto_approve_out_of_scope` if you want those), and active scans
 - the backend's own address and ports, also `host.docker.internal` and the `docker0` gateway
-- your credentials: the mounted CLI credential file (`~/.claude/…`), `~/.ssh`, sonata's own data
+- your credentials: CLI credential files (`~/.claude/…`), `~/.ssh`, sonata's own data
 - network shells and exfiltration (`/dev/tcp`), unparseable, dynamic or obfuscated commands, fork bombs
 - deletes that can reach `/workspace` (relative paths, `/workspace/…`, `/`, root-level globs)
 
