@@ -79,6 +79,7 @@ describe("runtime form", () => {
       sandbox: "docker",
       sandbox_image: undefined,
       sandbox_network: "none",
+      sandbox_full_control: false,
       target_start_cmd: "python app.py",
       target_stop_cmd: undefined,
       target_cwd: undefined,
@@ -87,7 +88,15 @@ describe("runtime form", () => {
       target_ready_timeout: 90,
       target_env: { A: "1" },
     });
-    expect(Object.keys(payload)).toHaveLength(10);
+    expect(Object.keys(payload)).toHaveLength(11);
+  });
+
+  it("carries full control only while Docker is selected", () => {
+    const on = runtimeFormFrom({ sandbox: "docker", sandbox_full_control: true });
+    expect(on.fullControl).toBe(true);
+    expect(runtimeFormPayload(on).sandbox_full_control).toBe(true);
+    expect(runtimeFormPayload({ ...on, sandbox: "off" }).sandbox_full_control).toBe(false);
+    expect(runtimeFormFrom().fullControl).toBe(false);
   });
 
   it("round-trips a pentest through the form", () => {
@@ -104,7 +113,7 @@ describe("runtime form", () => {
     };
     const form = runtimeFormFrom(p);
     expect(form.healthKind).toBe("http");
-    expect(runtimeFormPayload(form)).toEqual({ ...p, target_health_tcp: undefined });
+    expect(runtimeFormPayload(form)).toEqual({ ...p, sandbox_full_control: false, target_health_tcp: undefined });
   });
 });
 

@@ -340,6 +340,7 @@ export interface PentestInput {
   sandbox?: "off" | "docker";
   sandbox_image?: string;
   sandbox_network?: "bridge" | "none" | "host";
+  sandbox_full_control?: boolean; // Docker only: agents run as root in the container (lowers safety)
   target_start_cmd?: string;
   target_stop_cmd?: string;
   target_cwd?: string;
@@ -382,7 +383,7 @@ export interface PentestInput {
 const PENTEST_FIELDS = [
   "name", "product", "objective", "target_type", "target_address", "targets", "max_turns", "access_notes", "working_dir", "mode",
   "scope", "depth", "flag_format", "flag_gate", "auto_proceed", "sandbox", "sandbox_image", "sandbox_network",
-  "target_start_cmd", "target_stop_cmd", "target_cwd", "target_health_url", "target_health_tcp", "target_ready_timeout",
+  "sandbox_full_control", "target_start_cmd", "target_stop_cmd", "target_cwd", "target_health_url", "target_health_tcp", "target_ready_timeout",
   "target_env", "skeptic", "max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget",
   "time_budget_min", "autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope",
   "auto_answer_questions", "http_write_policy", "noise_profile", "allow_internet_research", "watchdog", "gap_fill", "stall_timeout_s", "auto_launch_cap",

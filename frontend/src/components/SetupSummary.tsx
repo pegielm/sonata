@@ -321,7 +321,7 @@ export function SetupSummary({
         )
       ))}
 
-      {group("isolation", "Isolation", ["sandbox", "sandbox_image", "sandbox_network", "sandbox_strict", "sandbox_readonly_root"], (
+      {group("isolation", "Isolation", ["sandbox", "sandbox_image", "sandbox_network", "sandbox_strict", "sandbox_readonly_root", "sandbox_full_control"], (
         <dl className="su-kvs">
           <Row label="Sandbox" fields={["sandbox"]} highlighted={highlighted}>{pentest.sandbox === "docker" ? "Docker" : "Host"}</Row>
           {pentest.sandbox === "docker" && (
@@ -329,6 +329,9 @@ export function SetupSummary({
               <Row label="Image" fields={["sandbox_image"]} highlighted={highlighted} mono>{pentest.sandbox_image || DEFAULT_SANDBOX_IMAGE}</Row>
               <Row label="Network" fields={["sandbox_network"]} highlighted={highlighted} mono>{pentest.sandbox_network || "bridge"}</Row>
               <Row label="Strict" fields={["sandbox_strict"]} highlighted={highlighted}>{pentest.sandbox_strict ? "On" : "Off"}</Row>
+              <Row label="Full control" fields={["sandbox_full_control"]} highlighted={highlighted}>
+                {pentest.sandbox_full_control ? "On (agents run as root in the container)" : "Off"}
+              </Row>
             </>
           )}
         </dl>

@@ -584,6 +584,7 @@ export interface Pentest {
   auto_launch_cap?: number | null; // max watchdog auto-launches (reporter / gap-fill); null = 6
   sandbox_strict?: boolean | null; // refuse to launch workers that cannot run in the container
   sandbox_readonly_root?: boolean | null; // read-only container root + tmpfs (null = server default, off)
+  sandbox_full_control?: boolean | null; // Docker only: agents run as root in the container, may install tools
   allowed_rule_ids?: string[] | null; // approval rules the operator always allows in this pentest
   max_validators_per_parent?: number | null; // validators one researcher may start (default 2)
   max_validations_per_finding?: number | null; // validation attempts per finding (default 2)
@@ -791,10 +792,20 @@ export interface SandboxBackend {
   available: boolean;
   reason: string;
 }
+export type IsolationLevel = "gvisor" | "rootless" | "userns" | "standard" | "unknown";
+export interface SandboxIsolation {
+  level: IsolationLevel; // the engine's own level
+  full_control_level: IsolationLevel; // what a full-control container gets (gVisor is picked automatically)
+  label: string;
+  runtime?: string; // the OCI runtime a full-control container uses ("" = engine default)
+  runtimes?: string[];
+  warning?: string; // set for the standard (rootful runc) level
+}
 export interface SandboxBackends {
   host_os: string; // "windows" | "linux" | "macos" | …: on Windows the Host choice offers the agent shells (WSL)
   container_cli?: string;
   backends: SandboxBackend[];
+  isolation?: SandboxIsolation; // absent on an older backend
 }
 
 // ---- Sandbox status (GET /api/pentests/{pid}/sandbox) ----

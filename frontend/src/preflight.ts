@@ -283,7 +283,7 @@ const FIELD_GROUP: Record<string, SummaryGroup> = {
   max_agents: "limits", max_spawn_depth: "limits", max_concurrent: "limits", spawn_delay_s: "limits", token_budget: "limits",
   agent_token_budget: "limits", time_budget_min: "limits", max_turns: "limits", noise_profile: "limits",
   sandbox: "isolation", sandbox_image: "isolation", sandbox_network: "isolation", sandbox_strict: "isolation",
-  sandbox_readonly_root: "isolation",
+  sandbox_readonly_root: "isolation", sandbox_full_control: "isolation",
   target_start_cmd: "target", target_stop_cmd: "target", target_cwd: "target", target_health_url: "target",
   target_health_tcp: "target", target_ready_timeout: "target", target_env: "target",
 };

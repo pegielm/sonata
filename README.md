@@ -283,6 +283,8 @@ command-line flags (`sonata --host H --port N`), not environment variables.
 | `SONATA_SANDBOX_CREDS_<RUNTIME>` | per runtime | Comma-separated credential files (relative to your home directory) to mount for one runtime, or `none`. |
 | `SONATA_SANDBOX_NATIVE`, `SONATA_SANDBOX_NATIVE_<RUNTIME>` | on | `0` stops all CLI-based runtimes, or one of them, from running inside the container. |
 | `SONATA_CONTAINER_CLI` | `docker` | Container CLI to drive, for example `podman`. |
+| `SONATA_SANDBOX_RUNTIME` | automatic | OCI runtime for sandbox containers (`--runtime`), for example `runsc`. Unset: full-control containers use `runsc` (gVisor) when the engine has it, other containers the engine default. Set it to `runc` to opt out of gVisor. |
+| `SONATA_SANDBOX_DISK` | unset | Writable-layer quota for full-control containers (`--storage-opt size=…`, for example `20G`). Only some storage drivers support it; without support the container starts without a quota. |
 
 **Tracing** (requires the `otel` extra)
 
@@ -799,7 +801,7 @@ dialog warn about this.
 ### Guided setup
 
 The setup agent may propose the managed-target command (`target_start_cmd`, `target_stop_cmd`,
-`target_cwd`, `target_env`) and changes that lower safety settings: sandbox off, host network, raised
+`target_cwd`, `target_env`) and changes that lower safety settings: sandbox off, host network, full control inside the container, raised
 autonomy, auto-approvals, allow-listed rules or automatic answers. Each proposal is applied only after
 you confirm it. The question shows the exact command, its working directory and the env keys. A live
 verification that would start the managed target asks first. `target_env` values are write-only in the
@@ -853,6 +855,7 @@ needs your explicit yes.
 | Backend API | refused by the network tools and the API token | the same, and the container cannot reach a backend bound to `127.0.0.1` (Linux engine) |
 | Credentials | backend secrets scrubbed from the environment; a runtime gets only its own key | the same; only variables named in the runtime's spec cross into the container |
 | Privileges and limits | your user's | all capabilities dropped except `NET_RAW` / `NET_BIND_SERVICE`, `no-new-privileges`, memory and process limits |
+| Installing tools | whatever your user may do | only with [full control](#full-control-inside-the-container): agents run as root in the container with a few more capabilities |
 
 Both modes keep the same guards: the command policy and approvals, the scope checks, the refusal of the
 backend's own address (including, when it listens on `0.0.0.0`, every address of this machine, such as
@@ -924,6 +927,80 @@ verified.
 > The Docker sandbox is **experimental**. Unit tests cover it against a simulated Docker CLI, and the
 > container lifecycle, workspace mount, kill path and backend refusal were checked against a real Linux
 > Docker engine. It has not been verified end to end with every runtime.
+
+#### Full control inside the container
+
+`sandbox_full_control` (**Full control inside container** under **Run agents on: Docker**, or
+`sonata engage --sandbox docker --sandbox-full-control`) lets agents do whatever they need inside the
+engagement's container: install tools with apt, pip, gem, go or cargo, compile, and run anything. It is
+off by default and only applies to the Docker sandbox. Turning it on lowers safety, so the setup agent
+needs your explicit yes for it.
+
+What changes:
+
+- Agent shell commands, the operator terminal and the CLI workers run as **root inside the container**
+  (`docker exec -u 0:0`). The image keeps its default user (`sonata`). Without full control nothing
+  changes: agents run as that user and package managers fail.
+- The root filesystem is writable, so installs persist for the container's lifetime. Reset or delete
+  the engagement to remove them. `POST /api/pentests/{id}/sandbox/snapshot` saves the running container
+  as the image `sonata-worker-<id>`, which you can use as another engagement's sandbox image. The image
+  contains everything written outside `/workspace`, for example CLI session state, so keep it local.
+- When the container is removed, files root created in the workspace are handed back to the user running
+  sonata (`chown`), so the engagement's data stays yours on a Linux host.
+
+What stays the same (enforced on the final `docker run` command, which sonata refuses to start
+otherwise):
+
+- `--cap-drop ALL`, then only the capabilities a package manager needs: `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+  `FSETID`, `SETUID`, `SETGID`, `KILL`, plus `NET_RAW` and `NET_BIND_SERVICE` as in the default mode. Each
+  was checked with `apt-get install` on the worker image: without `DAC_OVERRIDE`, `SETUID` or `SETGID`
+  `apt-get update` fails; without `CHOWN` or `FOWNER` dpkg cannot set file ownership or modes; without
+  `FSETID` setgid binaries (`ssh-agent`) silently lose their setgid bit; without `KILL` root cannot stop a
+  service running as another user. `SYS_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`, `NET_ADMIN`, `MKNOD`,
+  `SYS_RAWIO`, `DAC_READ_SEARCH`, `SYS_BOOT`, `SYS_CHROOT`, `BPF`, `PERFMON`, `SETFCAP`, `AUDIT_*`,
+  `LINUX_IMMUTABLE` and every other capability are refused.
+- `no-new-privileges`, Docker's default seccomp profile and the engine's AppArmor or SELinux profile.
+  sonata never passes `--privileged`, `--security-opt …=unconfined`, devices, `--sysctl`, `--volumes-from`
+  or a host or other container's namespace.
+- The host network is refused with full control (use `bridge` or `none`).
+- Memory and process limits, `--ulimit nofile=65536`, no core dumps, and an optional disk quota
+  (`SONATA_SANDBOX_DISK`).
+- Only the workspace (read-write) and the CLI credential files (read-only) are mounted. The Docker socket
+  is never mounted. The API token is never passed into the container.
+
+**Approvals.** For a command that runs inside the full-control container (an agent's shell tool, the
+Claude and Copilot CLIs' shell), the command-policy rules that only protect your machine are relaxed and
+approved automatically: package installs and privilege changes, persistence (cron, services, shell start-up
+files), system changes, process kills, `curl … | sh` installers, and deletes of absolute paths outside
+`/workspace`. These still ask or are refused, exactly as without full control:
+
+- the engagement scope: out-of-scope or unknown destinations, including package mirrors you named in the
+  command (use `auto_approve_out_of_scope` if you want those), and active scans
+- the backend's own address and ports, also `host.docker.internal` and the `docker0` gateway
+- your credentials: the mounted CLI credential file (`~/.claude/…`), `~/.ssh`, sonata's own data
+- network shells and exfiltration (`/dev/tcp`), unparseable, dynamic or obfuscated commands, fork bombs
+- deletes that can reach `/workspace` (relative paths, `/workspace/…`, `/`, root-level globs)
+
+Tools that run in the backend process keep all their gates: `http_request`, `raw_http_request`, the
+browser, the file tools, and the research tools with their SSRF guards. The rules live in
+`backend/app/full_control.py`.
+
+**Isolation level.** Container root is still root of the host kernel. On a standard (rootful runc) Docker
+engine, a kernel or container-runtime escape would give an agent root on the host. sonata detects a
+stronger setup and shows the level under **Isolation**, in `GET /api/sandbox/backends` (`isolation`) and in
+preflight, which warns about the standard level:
+
+- **gVisor**: when `docker info` lists the `runsc` runtime, full-control containers use it automatically.
+  Agents' system calls then go to gVisor's user-space kernel. Install gVisor
+  (<https://gvisor.dev/docs/user_guide/install/>), register it with `runsc install`, and restart Docker.
+- **rootless Docker** or **user-namespace remapping**: container root maps to an unprivileged user on the
+  host. Use Docker's rootless mode (`dockerd-rootless-setuptool.sh install`) or set
+  `"userns-remap": "default"` in `/etc/docker/daemon.json`.
+
+Docker Desktop runs containers in its own virtual machine, so the host is your machine only through that
+VM. Its `host.docker.internal` forwards to your machine's loopback, so a container can reach a backend
+bound to `127.0.0.1`. The backend still answers `401` without the API token, and the network tools refuse
+that address.
 
 ### Scope enforcement
 
@@ -999,7 +1076,7 @@ sonata engage --name demo --dir ./sample-target --target http://127.0.0.1:5000 \
 | `--max-agents N`, `--timeout MIN`, `--token-budget N`, `--agent-token-budget N` | Limits |
 | `--orchestrator`, `--orchestrator-timeout S`, `--orchestrator-token-budget N` | Orchestrator mode |
 | `--target-start-cmd CMD`, `--target-health-url URL`, `--target-cwd DIR` | Managed target |
-| `--sandbox off\|docker`, `--sandbox-image IMG`, `--sandbox-network bridge\|none\|host`, `--sandbox-strict` | Isolation: run agents on the host (default) or in the per-pentest Docker container (see [Sandbox](#sandbox)) |
+| `--sandbox off\|docker`, `--sandbox-image IMG`, `--sandbox-network bridge\|none\|host`, `--sandbox-strict`, `--sandbox-full-control` | Isolation: run agents on the host (default) or in the per-pentest Docker container (see [Sandbox](#sandbox)); `--sandbox-full-control` runs them as root in it ([Full control inside the container](#full-control-inside-the-container)) |
 | `--out DIR` | Output directory (default `./sonata-run-<timestamp>/`) |
 | `--fail-on SEVERITY` | Exit with 2 if a finding at or above `info`, `low`, `medium`, `high` or `critical` is reported |
 | `--json` | Print `summary.json` to stdout at the end |

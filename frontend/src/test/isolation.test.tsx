@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RuntimeFields, isolationOption, runtimeFormFrom } from "../components/TargetCard";
+import { FullControlField, RuntimeFields, isolationLevelText, isolationOption, runtimeFormFrom } from "../components/TargetCard";
 import { store } from "../store";
 import type { SandboxBackends } from "../types";
 
@@ -91,5 +91,36 @@ describe("isolation choice", () => {
     await waitFor(() => expect(docker).not.toBeDisabled());
     fireEvent.click(docker);
     expect(onChange).toHaveBeenCalledWith({ sandbox: "docker" });
+  });
+
+  it("names the detected isolation level", () => {
+    expect(isolationLevelText(null)).toBe("unknown");
+    expect(isolationLevelText({ level: "standard", full_control_level: "gvisor", label: "" })).toBe("gVisor");
+    expect(isolationLevelText({ level: "rootless", full_control_level: "rootless", label: "" })).toBe("rootless Docker");
+  });
+
+  it("offers full control under Docker with the isolation level and the standard-engine warning", async () => {
+    stubBackends({
+      ...linuxDocker,
+      isolation: { level: "standard", full_control_level: "standard", label: "standard", warning: "container root is host root" },
+    });
+    const changes: Record<string, unknown>[] = [];
+    render(<RuntimeFields form={{ ...runtimeFormFrom(), sandbox: "docker", fullControl: true }} onChange={(p) => changes.push(p)} />);
+    openIsolation();
+    const box = await screen.findByLabelText(/Full control inside container/);
+    expect(box).toBeChecked();
+    await screen.findByText(/container root is host root/);
+    expect(screen.getByText("standard")).toBeInTheDocument();
+    fireEvent.click(box);
+    expect(changes).toContainEqual({ fullControl: false });
+  });
+
+  it("hides full control while the host is selected, and warns about the host network", () => {
+    render(<RuntimeFields form={runtimeFormFrom()} onChange={() => {}} />);
+    openIsolation();
+    expect(screen.queryByLabelText(/Full control inside container/)).toBeNull();
+    cleanup();
+    render(<FullControlField id="fc" checked network="host" isolation={null} onChange={() => {}} />);
+    expect(screen.getByText(/cannot use the host network/)).toBeInTheDocument();
   });
 });
