@@ -685,6 +685,18 @@ A `Retry-After` header is honoured up to the maximum. A throttled request is not
 told that the target is rate limiting. Tools an agent runs in its own shell (nmap, ffuf, sqlmap, ...)
 cannot be paced by sonata, so agents that have a shell get the matching rate flags in their prompt.
 
+#### Provider rate limits
+
+When an agent's turn ends because the **model provider** rate-limits it (for example a Claude account
+reaching its usage limit: "You've hit your 5-hour limit · resets 2:50am"), the agent shows **Rate
+limited** with a countdown. sonata waits until the reset time the provider reported (the CLI's reset
+timestamp, "resets 2:50am (Zone)", "retry after 30s", "try again in 5 minutes"), plus 30 seconds, or
+backs off exponentially (30 s, 60 s, 2 min, 5 min, 10 min) when no time is given. It then resumes the
+**same** session. This works for every runtime, in the server and in `sonata engage`. The total wait is
+capped by the run's `--timeout` and by `SONATA_RATE_LIMIT_MAX_WAIT_S` (default 6 hours). A wait that does
+not fit is not scheduled. A headless run that still ends because of the limit reports `rate_limited` and
+exits with 5. It is never reported as `completed`.
+
 ### Guided setup and preflight
 
 When you create an engagement, you can configure it with a **setup agent**. The engagement stays a
@@ -1093,6 +1105,8 @@ settled (`findings.unvalidated` in `summary.json` counts what was left over beca
 - `2`: a finding at or above `--fail-on` was reported
 - `3`: timeout
 - `4`: error, including blocking preflight errors without `--force`
+- `5`: rate limited: the run ended while agents were still stopped by the model provider's rate limit
+  (see [Provider rate limits](#provider-rate-limits)); `summary.json` lists them under `rate_limited`
 
 Provider connections are read from the same database as the server's. Configure them in the UI first, or
 point `PENTEST_DB` or `SONATA_DATA_DIR` at a prepared database.

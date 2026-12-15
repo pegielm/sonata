@@ -14,6 +14,11 @@ from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
 
+try:  # the CLI's rate-limit status event (newer SDKs); absent → the AssistantMessage.error path still classifies
+    from claude_agent_sdk import RateLimitEvent as _RateLimitEvent
+except ImportError:  # pragma: no cover - older SDK
+    _RateLimitEvent = None  # type: ignore[assignment,misc]
+
 from .claude_adapter import _emit
 
 Publish = Callable[[dict], Awaitable[None]]
@@ -237,6 +242,11 @@ def purge_pentest(pentest_id: str | None) -> list[str]:
     """Clear the per-session latches/bookkeeping for every session of a pentest: pause/stop sets,
     resume-gate events, the model-dedup, and that pentest's pending permission requests. Returns the session
     ids seen. Called by the reset/delete purge helper."""
+    try:  # rate-limit back-offs of this pentest (scheduled resumes) die with it
+        from . import ratelimit as _rl
+        _rl.forget_pentest(pentest_id)
+    except Exception:  # noqa: BLE001
+        pass
     from .state import AGENT_META
     sids = {sid for sid, m in list(AGENT_META.items()) if m.get("pentest_id") == pentest_id}
     sids |= {m.get("session_id") for m in list(PENDING_REQUESTS.values()) if m.get("pentest_id") == pentest_id}
@@ -324,6 +334,24 @@ def record_end_reason(session_id: str, reason: str, detail: str = "") -> None:
             resume_store.save(session_id, end_reason=reason, end_detail=detail)
     except Exception:  # noqa: BLE001
         pass
+
+
+def claude_turn_error(error: str | None, text: str = "") -> tuple[str, str] | None:
+    """(end_reason, detail) for a Claude turn whose AssistantMessage carried an SDK `error`
+    (claude_agent_sdk.types.AssistantMessageError), or None. The CLI puts the human text — e.g. "You've hit your
+    5-hour limit · resets 2:50am (Europe/Berlin)" — in the same message; it becomes the detail (the reset hint the
+    rate-limit back-off reads)."""
+    e = str(error or "").strip().lower()
+    if not e:
+        return None
+    t = " ".join(str(text or "").split())[:300]
+    if e == "rate_limit":
+        return "rate_limit", t or "provider rate limit"
+    if e == "server_error" and "overload" in t.lower():
+        return "overloaded", t
+    if e == "server_error":
+        return "model_error", t or e
+    return "error", f"{e}: {t}" if t else e
 
 
 def end_fields(session_id: str, reason: str, detail: str = "") -> dict:
@@ -442,6 +470,8 @@ class LiveAgent:
                     if self._stop:
                         break
                     self._turn_end_reason, self._turn_end_detail = "completed", ""  # reset for this turn
+                    turn_err: tuple[str, str] | None = None   # an SDK model error seen this turn (rate limit, …)
+                    retry_at: float | None = None             # the CLI's rate-limit reset time (epoch s), if given
                     await self.publish({"kind": "status", "session_id": self.session_id, "state": "running"})
                     await client.query(text)
                     # Usage accounting: every API call's AssistantMessage carries that call's usage (deduped by
@@ -461,6 +491,16 @@ class LiveAgent:
                                 except Exception:
                                     pass
                         await _emit(self.session_id, msg, self.publish)
+                        # A model error (the account's usage/rate limit, …) comes as an AssistantMessage with
+                        # `error` set and the CLI's text; the ResultMessage that follows only says is_error.
+                        if isinstance(msg, AssistantMessage) and getattr(msg, "error", None) and turn_err is None:
+                            txt = " ".join(getattr(b, "text", "") for b in (msg.content or [])
+                                           if isinstance(getattr(b, "text", None), str))
+                            turn_err = claude_turn_error(msg.error, txt)
+                        if _RateLimitEvent is not None and isinstance(msg, _RateLimitEvent):
+                            info = getattr(msg, "rate_limit_info", None)
+                            if str(getattr(info, "status", "") or "") == "rejected" and getattr(info, "resets_at", None):
+                                retry_at = float(info.resets_at)
                         # Context/usage meter: Claude reports per-turn token usage on the turn-end
                         # ResultMessage — surface it like the own-loop does so the window shows context fill.
                         turn: tuple[int, int, int, int] | None = None
@@ -475,6 +515,8 @@ class LiveAgent:
                             sub = str(getattr(msg, "subtype", "") or "").lower()
                             if "max_turns" in sub:
                                 self._turn_end_reason, self._turn_end_detail = "turn_cap", sub
+                            elif turn_err is not None:  # rate_limit / overloaded / model_error with the CLI's text
+                                self._turn_end_reason, self._turn_end_detail = turn_err
                             elif getattr(msg, "is_error", False) or sub.startswith("error"):
                                 self._turn_end_reason, self._turn_end_detail = "error", sub or "turn error"
                         if isinstance(msg, ResultMessage) and getattr(msg, "usage", None):
@@ -500,6 +542,8 @@ class LiveAgent:
                     if not self._stop:
                         # Carry WHY this turn stopped (turn_cap / error / completed).
                         tef = end_fields(self.session_id, self._turn_end_reason, self._turn_end_detail)
+                        if retry_at and self._turn_end_reason == "rate_limit":
+                            tef["retry_at"] = retry_at  # read by the rate-limit back-off (ratelimit.py)
                         await self.publish({"kind": "status", "session_id": self.session_id,
                                             "state": "idle", **tef})
         except Exception as exc:

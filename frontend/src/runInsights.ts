@@ -18,7 +18,11 @@ const END_REASON: Record<string, { label: string; tone: Tone; help: string }> = 
   completed: { label: "Completed", tone: "success", help: "The agent finished its task." },
   stopped: { label: "Stopped", tone: "neutral", help: "Stopped by the operator." },
   paused: { label: "Paused", tone: "warning", help: "Paused; it continues when resumed." },
-  rate_limit: { label: "Rate limited", tone: "warning", help: "The provider rate-limited the model; it can be retried." },
+  rate_limit: {
+    label: "Rate limited",
+    tone: "warning",
+    help: "The provider rate-limited the model. Sonata resumes the agent automatically when the limit resets.",
+  },
   overloaded: { label: "Provider overloaded", tone: "warning", help: "The provider was overloaded; it can be retried." },
   model_error: { label: "Model error", tone: "danger", help: "The model call failed." },
   turn_cap: { label: "Step limit reached", tone: "warning", help: "The agent used all the steps of its turn." },
@@ -47,13 +51,20 @@ export function retryAfterSeconds(detail: string | null | undefined): number | n
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
-/** "Retry possible in 0:42" / "Retry possible now": the countdown from when the session ended. */
+/** "Retry possible in 0:42" / "Retry possible now": the countdown from when the session ended. When the backend
+ *  scheduled the resume itself (a rate-limit back-off: "retry after 3600s - auto-resume at 02:51 …") it reads
+ *  "Auto-resume in 1:00:00" / "Resuming now". */
 export function retryCountdown(detail: string | null | undefined, endedAt: number | null | undefined, now: number): string | null {
   const wait = retryAfterSeconds(detail);
   if (wait === null) return null;
+  const auto = /auto-resume/i.test(detail ?? "");
   const left = Math.ceil((endedAt ?? now) + wait - now);
-  if (left <= 0) return "Retry possible now";
-  return `Retry possible in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  if (left <= 0) return auto ? "Resuming now" : "Retry possible now";
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const s = String(left % 60).padStart(2, "0");
+  const clock = h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  return `${auto ? "Auto-resume in" : "Retry possible in"} ${clock}`;
 }
 
 export interface PipelineIdle {

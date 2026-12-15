@@ -720,6 +720,10 @@ async def launch_agent(
     # conclude fallback: one 'bank what you confirmed' turn after an abnormal end. In assisted/autonomous mode
     # a turn/step-cap end auto-continues ONCE first — budgets are the brake, not the per-turn cap.
     _conclude.attach(agent, role_def, continue_on_cap=_autonomy.unattended(pentest))
+    # rate-limit back-off: a turn that ended on the provider's rate limit is resumed in place once the limit
+    # resets (capped by the run's deadline) instead of being concluded / treated as finished (ratelimit.py).
+    from . import ratelimit as _ratelimit
+    _ratelimit.attach(agent, pid)
     register_live(agent)
     # LINEAGE: a RE-LAUNCH of an existing session (resume_session, or any re-entry that reuses the
     # session_id) carries NO parent_id / context / refs, so the second `spawned` event would blank the agent

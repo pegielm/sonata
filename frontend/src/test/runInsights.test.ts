@@ -30,6 +30,10 @@ describe("end reason", () => {
     expect(retryCountdown("retry after 90s", 1000, 1010)).toBe("Retry possible in 1:20");
     expect(retryCountdown("retry after 90s", 1000, 1090)).toBe("Retry possible now");
     expect(retryCountdown("no hint", 1000, 1010)).toBeNull();
+    // a backend-scheduled rate-limit resume (ratelimit.py) counts down as an auto-resume, hours included
+    const d = "retry after 3690s - auto-resume at 02:51 (You've hit your 5-hour limit · resets 2:50am (Europe/Berlin))";
+    expect(retryCountdown(d, 1000, 1000)).toBe("Auto-resume in 1:01:30");
+    expect(retryCountdown(d, 1000, 5000)).toBe("Resuming now");
   });
   it("describes a dead pipeline and picks the agent to open", () => {
     expect(pipelineIdleText({ since: 1000, reason: "every agent hit its step limit" }, 0, 1720)).toBe("No agents running for 12 min — every agent hit its step limit");

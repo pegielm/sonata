@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import autonomy as _autonomy
+from . import ratelimit as _ratelimit
 
 # ---- gate policy: lives in autonomy.py (shared with the server) -----------------------------------
 
@@ -112,7 +113,7 @@ class EngageConfig:
 
 @dataclass
 class EngageResult:
-    reason: str                      # completed | timeout | interrupted | error
+    reason: str                      # completed | timeout | interrupted | error | rate_limited
     exit_code: int
     pentest_id: str
     out_dir: str
@@ -367,7 +368,9 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
             _work()
         elif kind == "status":
             sessions.setdefault(sid, {})["state"] = ev.get("state")
-            if cfg.release_finished and _releasable(sessions.get(sid) or {}, ev.get("state")):
+            # a stage idle on a provider rate limit is backing off (ratelimit.py) — not finished, never released
+            rate_limited = str(ev.get("end_reason") or "") in _ratelimit.TRANSIENT
+            if cfg.release_finished and not rate_limited and _releasable(sessions.get(sid) or {}, ev.get("state")):
                 sessions[sid]["released"] = True
                 log(f"released finished stage {sessions[sid].get('role')} ({sessions[sid].get('name') or sid[:6]})")
                 asyncio.get_running_loop().create_task(_release(sid))
@@ -377,6 +380,8 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
             # and the conclude turn was killed before it could record anything.
             _work()
         elif kind == "note":
+            if ev.get("rate_limited"):
+                log(f"[{sid[:6]}] {str(ev.get('message') or '')[:240]}")
             _work()
         elif kind == "finding":
             f = ev.get("finding") or {}
@@ -449,6 +454,8 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
 
     # 6. follow the bus until quiescent / timeout / interrupted.
     deadline = (start + cfg.timeout_minutes * 60.0) if cfg.timeout_minutes else None
+    # rate-limit back-offs never wait past the run's deadline (wall clock)
+    _ratelimit.set_deadline(pid, (time.time() + (deadline - time.monotonic())) if deadline is not None else None)
     try:
         while True:
             # Drain everything currently queued (keeps us ahead of a token-delta flood → no bus lag).
@@ -467,10 +474,16 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
                 q.lagged = False  # type: ignore[attr-defined]
             now = time.monotonic()
             if deadline is not None and now >= deadline:
-                reason = "timeout"
-                log("timeout reached - stopping")
+                if _ratelimit.waiting(pid):
+                    reason = "rate_limited"
+                    log("timeout reached while agents wait for the provider's rate limit to reset - stopping")
+                else:
+                    reason = "timeout"
+                    log("timeout reached - stopping")
                 break
-            active = any(s.get("state") in ("running", "waiting_user") for s in sessions.values())
+            # an agent backing off from a rate limit is still working (its resume is scheduled)
+            active = any(s.get("state") in ("running", "waiting_user") for s in sessions.values()) \
+                or _ratelimit.waiting(pid)
             if sessions and not active and (now - last_activity) >= cfg.quiescence_seconds:
                 # Not done while a reported finding can still be handed to a validator, or the reporter has
                 # not run after validation settled: settle first, and keep following the bus if it started work.
@@ -522,6 +535,14 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     # "model error: authentication_failed") — that is a broken run, not a clean "completed, 0 findings" (it
     # exited 0 and `sonata bench` scored it as a genuine 0% recall).
     used = sum(int(u.get("in_tokens") or 0) + int(u.get("out_tokens") or 0) for u in usage.values())
+    # Agents still blocked by the provider's rate limit (backing off, given up because the reset is past the
+    # deadline / max wait, or dead on it): the run did NOT complete — never report it as "completed".
+    rl_blocked = _ratelimit.blocked(pid)
+    if reason in ("completed", "timeout") and rl_blocked:
+        reason = "rate_limited"
+    if reason == "rate_limited":
+        log(f"error: {len(rl_blocked)} agent(s) stopped by the model provider's rate limit"
+            + (f" - {next(iter(rl_blocked.values())).get('detail')}" if rl_blocked else ""))
     if reason == "completed" and errors and used == 0 and not findings and not data_rows:
         reason = "error"
         log("error: every agent failed before using any tokens - see the errors above")
@@ -529,6 +550,9 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     duration = time.monotonic() - start
     out_dir = _resolve_out_dir(cfg)
     summary = _build_summary(cfg, pentest, findings, flags, usage, sessions, errors, reason, duration)
+    if rl_blocked:
+        summary["rate_limited"] = {"sessions": rl_blocked}
+    _ratelimit.forget_pentest(pid)
     summary["findings"]["unvalidated"] = len(_safe_list(lambda: _vc.unvalidated(pentest)))
     _write_outputs(out_dir, base, findings, data_rows, summary)
 
@@ -690,6 +714,8 @@ def _resolve_out_dir(cfg: EngageConfig) -> Path:
 def _exit_code(reason: str, findings: list[dict], fail_on: str | None) -> int:
     if reason == "error":
         return 4
+    if reason == "rate_limited":
+        return 5
     if reason == "timeout":
         return 3
     # completed / interrupted → check the severity threshold
