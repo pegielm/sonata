@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 from . import http_tool
 from . import pacing as _pacing
 from . import scope as _scope
-from .claude_adapter import _AUTO_APPROVE, _escalation_reason, _pentest_doc
+from .claude_adapter import _AUTO_APPROVE, _escalation_reason, _pentest_doc, host_protected_reason
 
 Approve = Callable[[str, dict], Awaitable[dict]]
 
@@ -75,7 +75,8 @@ def _headers(raw: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items() if str(k).strip()}
 
 
-def _policy_approves(session_id: str, pentest: dict | None, method: str, url: str, reason: str) -> bool:
+def _policy_approves(session_id: str, pentest: dict | None, method: str, url: str, reason: str,
+                     body: str | None = None, headers: dict | None = None) -> bool:
     """For a runtime that cannot pause for the operator: would the pentest's autonomy policy auto-approve this
     request (assisted / autonomous only; supervised → no)? An approval is counted and logged like one made via the
     permission broker, so operators can audit it."""
@@ -84,6 +85,10 @@ def _policy_approves(session_id: str, pentest: dict | None, method: str, url: st
     from . import autonomy as _au
 
     inp = {"method": method, "url": url}
+    if body:
+        inp["body"] = body
+    if headers:
+        inp["headers"] = headers
     pv = _au.classify_permission("http_request", inp, reason, pentest)
     d = _au.decide_permission(pv, _au.GatePolicy.from_pentest(pentest))
     if d.action != "approve":
@@ -127,11 +132,15 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
     if refused:
         return refused
     sc = _scope.parse_scope((pentest or {}).get("target_address"), (pentest or {}).get("scope"))
-    reason = _escalation_reason("http_request", {"method": method, "url": url}, pentest=pentest)
+    hdrs = _headers(a.get("headers"))
+    reason = _escalation_reason("http_request", {"method": method, "url": url, "body": body, "headers": hdrs},
+                                pentest=pentest)
+    boundary = host_protected_reason(reason)
     if reason and session_id not in _AUTO_APPROVE and approve is None and _policy_approves(
-            session_id, pentest, method, url, reason):
+            session_id, pentest, method, url, reason, body, hdrs):
         reason = None  # assisted / autonomous policy cleared it (e.g. an in-scope POST) — logged
-    if reason and session_id not in _AUTO_APPROVE:
+    # the host boundary is never waived by a session-wide auto-approve: only a human decides it
+    if reason and (boundary or session_id not in _AUTO_APPROVE):
         if approve is None:
             return (f"REFUSED: {reason}. This runtime cannot pause for operator approval of an HTTP request, so "
                     "nothing was sent — use GET/HEAD against in-scope hosts here, or state in your final message "

@@ -389,6 +389,15 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         if fs:
             base = PermVerdict(base.tier, base.why, base.category, tuple(base.reasons) + fs) if base is not None \
                 else pv("review", "file access outside the pentest workspace", "outside-workspace", fs)
+        # A shell HTTP client whose payload runs post-exploitation on the target's host (HOST_PROTECTED).
+        from . import command_policy as _cp
+        boundary = tuple(_cp.payload_escalation_reasons(*_cp.http_client_payloads(cmd))) if scan.endpoints else ()
+        boundary += tuple(c for c in reason.split("; ") if f"[rule:{_cp.TARGET_POST_EXPLOIT}]" in c
+                          and c not in boundary)
+        if boundary:
+            base = PermVerdict(base.tier, base.why, base.category, tuple(base.reasons) + boundary) \
+                if base is not None else pv("risky", "post-exploitation of the target's host (host boundary)",
+                                            "privilege", boundary)
         if base is not None:
             return _with_scope(base, oos_r)
         lc = ca.local_copy_reason(cmd, pentest)
@@ -453,6 +462,14 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         ep = ca._url_endpoint(url)
         write = method not in SAFE_HTTP_METHODS
         pol = http_write_policy(pentest)
+        from . import command_policy as _cp
+        boundary = _cp.payload_escalation_reasons(url, inp.get("body"), inp.get("headers"), inp.get("params"),
+                                                  inp.get("raw"))
+        # the gate saw the FULL payload (the approval input may hold only a preview): keep its verdict too
+        boundary += [c for c in reason.split("; ") if f"[rule:{_cp.TARGET_POST_EXPLOIT}]" in c and c not in boundary]
+        if boundary:  # HOST_PROTECTED: decide_permission sends it to a human (headless: denied) whatever the toggles
+            return pv("risky", "post-exploitation of the target's host (host boundary)", "privilege",
+                      tuple(boundary))
         if url and ep is None and not gate_oos:
             return pv("review", "malformed url", "malformed-url", ("a URL whose host/port could not be parsed",))
         r = ca.scope_escalation([ep], pentest) if ep else None
@@ -597,7 +614,10 @@ def decide_permission(v: PermVerdict, policy: GatePolicy) -> GateDecision:
     # auto-approves these — a human decides, and with no human present the request is denied.
     protected = host_protected_ids(v)
     if protected:
-        why = f"{v.why} (protects the operator's machine: {', '.join(protected)} - only a human may approve)"
+        from . import command_policy as _cp
+        what = ("the host boundary on the target" if set(protected) == {_cp.TARGET_POST_EXPLOIT}
+                else "the operator's machine")
+        why = f"{v.why} (protects {what}: {', '.join(protected)} - only a human may approve)"
         if policy.no_human:
             return GateDecision("deny", reason=f"no operator present ({why})")
         return GateDecision("human", reason=why)

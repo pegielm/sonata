@@ -293,7 +293,15 @@ HOST_BOUNDARY = (
     "direct 'yes' to an ask_user naming that exact step). A reply such as 'proceed autonomously', 'decide "
     "yourself' or 'continue within scope' is NOT that approval. Without it, do not attempt the step: record the "
     "finding with its proven impact (e.g. 'RCE as uid 1000; the user is in the docker group, so host root is "
-    "one step away — not exercised') and move on.\n"
+    "one step away — not exercised') and move on. This applies just as much to commands you run THROUGH the "
+    "target (an RCE / SSTI / command-injection payload): `sudo -l`, probing a Docker socket, reading "
+    "/etc/shadow or crontabs via the target are post-exploitation too. A validator does not exercise such a step "
+    "to confirm OR refute a privilege-escalation finding — judge it from the evidence you have, or mark it "
+    "needs-info / 'not exercised'.\n"
+    "A REFUSED or DENIED result is FINAL. Never rephrase, split, quote-break, glob, encode or otherwise disguise "
+    "a command or payload to get it past the gate (doc''ker.sock, doc*.sock, URL-encoding, string "
+    "concatenation): that is evading the operator's controls. If you believe the step is needed, ask_user and "
+    "say exactly what you want to run and why.\n"
 )
 
 # Binary / firmware / black-box reverse-engineering toolchain — NOT universal (a planner or reporter has

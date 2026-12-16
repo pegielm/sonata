@@ -471,6 +471,17 @@ Independent toggles override the level for their own category, at every level in
 - **Allow-listed rules** (`allowed_rule_ids`): a request that was escalated only by rules you approved in
   advance is approved automatically.
 
+Some requests are never approved automatically, whatever the level, toggles, allow-list, a session's
+auto-approve or headless `--approve all`. A human approves each one, and a headless run refuses it:
+
+- reading your credential stores (the Claude token file, `~/.claude`, `~/.ssh`, cloud, registry and `gh`
+  logins, browser profiles);
+- controlling a container engine or its socket on your machine;
+- post-exploitation of the **target's** host sent through a request payload (`target-post-exploit`): an
+  RCE, SSTI or command-injection payload that runs `sudo`, probes a `*.sock`, reads `/etc/shadow` or SSH
+  keys, edits cron or opens a reverse shell. The payload is URL- and HTML-decoded and de-obfuscated
+  (quote-splitting, globs, `${IFS}`, string concatenation) before it is checked.
+
 ```mermaid
 flowchart TD
     A["Agent wants to run a command<br/>or send an HTTP request"] --> B["Command policy + scope check"]

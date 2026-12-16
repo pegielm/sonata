@@ -32,7 +32,8 @@ from copilot import CopilotClient, ToolResult, define_tool
 from copilot.session import PermissionDecisionApproveOnce
 
 from . import envguard as _envguard
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note, hard_deny_reason
+from .claude_adapter import (_AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note, hard_deny_reason,
+                             host_protected_reason)
 from . import board as _board
 from . import loot as _loot
 from . import confinement as _conf
@@ -683,7 +684,7 @@ class CopilotAgent:
             reason = _escalation_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd)
         else:
             tool, reason, inp = "shell", None, {}
-        if reason is None or self.session_id in _AUTO_APPROVE:
+        if reason is None or (self.session_id in _AUTO_APPROVE and not host_protected_reason(reason)):
             return PermissionDecisionApproveOnce()  # agents run freely; escalate only on sudo/destructive/scope
         request_id, fut = broker.create(self.session_id)
         # Consult the autonomy policy BEFORE surfacing — with "auto-approve risky actions" ON (or any

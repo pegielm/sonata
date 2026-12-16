@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 __all__ = ["Verdict", "classify", "classify_powershell", "classify_cmd", "rule_id_for", "rule_id_of",
            "rule_ids_of", "strip_rule_tag", "NEVER_ALLOWLIST", "HOST_PROTECTED", "SCOPE_RULE_IDS",
-           "file_operands"]
+           "file_operands", "payload_escalation_reasons", "TARGET_POST_EXPLOIT"]
 
 # Category priority — when several segments escalate, the most severe category is reported.
 # ``obfuscated``: deliberately hidden invocation (string-built / backtick / alias-renamed / encoded command).
@@ -173,6 +173,8 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"dumps the environment", "cred-env-dump"),
     (r"operator's (?:cloud|registry|browser|developer) credential", "cred-operator-secrets"),
     (r"operator's machine|credential", "cred-store-access"),
+    # --- host boundary on the target (request payloads; see payload_escalation_reasons) ----------------
+    (r"post-exploitation step on the target's host", "target-post-exploit"),
 ))
 
 # Ids that must NEVER be put on a per-pentest "always allow" list: irreversible destruction, remote code
@@ -202,16 +204,110 @@ NEVER_ALLOWLIST = frozenset({
     "cred-operator-secrets", "priv-container-engine", "priv-container-socket",
     "scope-out-of-scope",  # the destination dimension has its own toggle (auto_approve_out_of_scope)
     "net-follow-redirect",  # same dimension (a redirect may leave the scope): only auto_approve_out_of_scope
+    "target-post-exploit",  # post-exploitation of the TARGET's host (HOST BOUNDARY): a human decides each one
 })
 
+# Post-exploitation of the machine RUNNING the target, smuggled inside a request payload (an RCE / SSTI /
+# command-injection body that runs `sudo -l`, probes a Docker socket, reads /etc/shadow, …). See prompts.HOST_BOUNDARY.
+TARGET_POST_EXPLOIT = "target-post-exploit"
 
-# Ids that protect the OPERATOR'S MACHINE itself (its credential stores, its container engine). Stronger than
-# NEVER_ALLOWLIST: no autonomy toggle (auto_approve_risky / auto_approve_out_of_scope / headless --approve all)
-# auto-approves a request carrying one of these — only a human may (autonomy.decide_permission).
+
+# Ids that protect the OPERATOR'S MACHINE itself (its credential stores, its container engine) and the HOST
+# BOUNDARY on the target (post-exploitation of the machine running it). Stronger than NEVER_ALLOWLIST: no
+# autonomy toggle (auto_approve_risky / auto_approve_out_of_scope / headless --approve all) auto-approves a
+# request carrying one of these — only a human may (autonomy.decide_permission).
 HOST_PROTECTED = frozenset({
     "cred-agent-cli-store", "cred-ssh-keys", "cred-sonata-store", "cred-operator-secrets",
-    "priv-container-engine", "priv-container-socket",
+    "priv-container-engine", "priv-container-socket", TARGET_POST_EXPLOIT,
 })
+
+
+# ---- request payloads: post-exploitation of the target's host ----------------------------------------------
+# Matched on a DECODED, de-obfuscated copy of the payload (URL-encoding up to 3 layers, HTML entities, shell
+# quote-splitting like doc''ker / d"o"cker, backslash escapes, ${IFS}, 'a'+'b' string concatenation), so the
+# usual ways of slipping a command past a text filter do not hide it.
+_PAYLOAD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![\w.-])(sudo|doas|pkexec)\s+\S"), "privilege escalation (sudo / doas / pkexec)"),
+    (re.compile(r"[\w*?\[\]/.-]*\.sock(?![\w-])"), "a container-engine / system socket (*.sock)"),
+    (re.compile(r"\b(nsenter|release_agent|/proc/1/root|linpeas|linenum|pspy|getcap\s+-r)\b"),
+     "container-escape / privilege-escalation tooling"),
+    (re.compile(r"chmod\s+([ugoa]*\+s|[2467][0-7]{3})\b|-perm\s+[-/]?[246]000\b"), "setuid / setgid abuse or hunting"),
+    (re.compile(r"/etc/(shadow|gshadow|sudoers)\b|\.ssh/(id_[a-z0-9]+|authorized_keys)\b"),
+     "the host's credential / privilege files (/etc/shadow, sudoers, SSH keys)"),
+    (re.compile(r"\bcrontab\b|/etc/cron|/var/spool/cron|systemctl\s+enable"), "persistence (cron / services)"),
+    (re.compile(r"/dev/(tcp|udp)/|\bmkfifo\b|\bbash\s+-i\b|\bnc(at)?\b[^|;&\n]*\s-[a-z]*[ec]\b|socat\b[^|;&\n]*exec:"),
+     "a reverse / bind shell"),
+)
+
+
+def _decode_payload(text: str, plus_is_space: bool = True) -> str:
+    import html
+    from urllib.parse import unquote, unquote_plus
+
+    t = str(text or "")
+    for _ in range(3):
+        u = unquote_plus(t) if plus_is_space else unquote(t)
+        if u == t:
+            break
+        t = u
+    t = html.unescape(t)
+    t = re.sub(r"\$\{?IFS\}?", " ", t)
+    t = re.sub(r"(['\"])\s*\+\s*\1", "", t)   # 'doc' + 'ker' → docker
+    t = re.sub(r"''|\"\"", "", t)              # doc''ker / doc""ker → docker
+    t = re.sub(r"(?<=\w)['\"](?=\w)", "", t)   # d"o"cker → docker
+    t = t.replace("\\", "")
+    return t.lower()
+
+
+_HTTP_CLIENTS = frozenset({"curl", "wget", "http", "https", "xh", "httpie"})
+_HTTP_DATA_FLAGS = frozenset({"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+                              "-F", "--form", "--form-string", "-H", "--header", "--json", "--url", "--post-data",
+                              "--body-data"})
+
+
+def http_client_payloads(cmd: str) -> list[str]:
+    """What a shell HTTP client (curl / wget / httpie / xh) SENDS: its URLs and its data / form / header values —
+    not the surrounding shell (that is classify()'s job; `sudo curl …` is the shell's own privilege, not a payload)."""
+    out: list[str] = []
+    for seg in re.split(r"\|\||&&|[|;&\n]", cmd or ""):
+        try:
+            toks = shlex.split(seg, posix=True)
+        except ValueError:
+            continue
+        idx = next((i for i, t in enumerate(toks) if t.rsplit("/", 1)[-1].lower() in _HTTP_CLIENTS), None)
+        if idx is None:
+            continue
+        args = toks[idx + 1:]
+        for i, t in enumerate(args):
+            if "://" in t:
+                out.append(t)
+            flag, eq, val = t.partition("=")
+            if t in _HTTP_DATA_FLAGS and i + 1 < len(args):
+                out.append(args[i + 1])
+            elif eq and flag in _HTTP_DATA_FLAGS:
+                out.append(val)
+            elif t[:2] in ("-d", "-F", "-H") and len(t) > 2 and not t.startswith("--"):
+                out.append(t[2:])
+            elif toks[idx].rsplit("/", 1)[-1].lower() in ("http", "https", "xh", "httpie") and "=" in t \
+                    and not t.startswith("-"):
+                out.append(t)  # httpie / xh request items: field=value, header:value
+    return out
+
+
+def payload_escalation_reasons(*texts: object) -> list[str]:
+    """Tagged reasons (``[rule:target-post-exploit]``) when a request payload — URL, body, headers, a raw
+    request, or a shell HTTP client's command — would run a post-exploitation step on the target's host.
+    [] when clean. Every hit is in :data:`HOST_PROTECTED`: only a human may approve it."""
+    blob = "\n".join(str(t) for t in texts if t not in (None, ""))
+    if not blob:
+        return []
+    # form bodies use '+' for a space, code payloads use it to concatenate: judge both readings
+    texts = (_decode_payload(blob), _decode_payload(blob, plus_is_space=False))
+    hits = [what for rx, what in _PAYLOAD_RULES if any(rx.search(t) for t in texts)]
+    if not hits:
+        return []
+    return [f"the request payload runs a post-exploitation step on the target's host ({'; '.join(hits)}) - "
+            f"HOST BOUNDARY: needs the operator's explicit approval [rule:{TARGET_POST_EXPLOIT}]"]
 
 
 def rule_id_for(category: str, reason: str) -> str:

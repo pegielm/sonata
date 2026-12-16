@@ -22,7 +22,7 @@ from . import pacing as _pacing
 from . import raw_http_tool
 from . import scope as _scope
 from .agent_http import evidence_dir
-from .claude_adapter import _AUTO_APPROVE, _pentest_doc, scope_escalation
+from .claude_adapter import _AUTO_APPROVE, _pentest_doc, host_protected_reason, scope_escalation
 
 APPROVAL_PREVIEW = 2000  # bytes of `raw` shown inline when the payload is a single, short request
 
@@ -137,6 +137,9 @@ def approval_request(raw: str, host: str, port: int, tls: bool, pentest: dict | 
             else f"request line: {lines[0][:120]}" if lines else "no parsable HTTP request line")
     reason = (f"raw socket request to {host}:{port} (tls={tls}) — arbitrary on-the-wire bytes "
               f"(request-smuggling / cache-poisoning capable); {what}; {n} bytes; {scope_note}")
+    from . import command_policy as _cp
+    for b in _cp.payload_escalation_reasons(raw):  # judged on the FULL payload, not the preview
+        reason += "; " + b
     full = len(lines) > 1 or n > APPROVAL_PREVIEW
     shown = raw if full else raw[:APPROVAL_PREVIEW]
     inp = {"host": host, "port": port, "tls": tls, "raw": shown, "bytes": n, "request_lines": lines[:50],
@@ -199,7 +202,7 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
     ep = _scope.endpoint_from_url(url)
     reason, inp = approval_request(raw, host, eff_port, eff_tls, pentest, ep)
     widen = False
-    if session_id not in _AUTO_APPROVE:
+    if session_id not in _AUTO_APPROVE or host_protected_reason(reason):
         if approve is None:
             if not _policy_approves_raw(session_id, pentest, inp, reason):
                 return (f"REFUSED: {reason}. This runtime cannot pause for operator approval, so nothing was "

@@ -35,7 +35,8 @@ from openai import AsyncOpenAI
 
 from . import tool_output as _to
 from . import workspace_tools as _wt
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _pentest_doc, hard_deny_reason
+from .claude_adapter import (_AUTO_APPROVE, _SEVERITIES, _escalation_reason, _pentest_doc, hard_deny_reason,
+                             host_protected_reason)
 from . import agent_http
 from . import agent_target
 from . import agent_extra as _agent_extra  # browser + propose_lesson tools (shared registration)
@@ -1670,7 +1671,7 @@ class OpenAIAgent:
             if hard:
                 return f"REFUSED: {hard}"
             reason = _escalation_reason("web_fetch", {"url": url}, pentest_id=self.pentest_id)  # scope only
-            if reason and self.session_id not in _AUTO_APPROVE:
+            if reason and (self.session_id not in _AUTO_APPROVE or host_protected_reason(reason)):
                 decision = await self._approval("web_fetch", {"url": url}, reason)
                 if not decision.get("allow"):
                     return f"DENIED by operator: {decision.get('message') or 'denied'}"
@@ -1716,7 +1717,7 @@ class OpenAIAgent:
             reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd,
                                         shell=_operator_shell.classify_shell_arg(shell_kind), in_container=in_box,
                                         sandboxed=bool(ex0.is_sandbox))
-            if reason and self.session_id not in _AUTO_APPROVE:
+            if reason and (self.session_id not in _AUTO_APPROVE or host_protected_reason(reason)):
                 decision = await self._approval(label, {"command": cmd, "shell": shell_kind}, reason)
                 if not decision.get("allow"):
                     return f"DENIED by operator: {decision.get('message') or 'denied'}"

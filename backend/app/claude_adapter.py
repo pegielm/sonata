@@ -80,6 +80,16 @@ def set_auto_approve(session_id: str, on: bool) -> None:
         _AUTO_APPROVE.discard(session_id)
 
 
+def host_protected_reason(reason: str | None) -> bool:
+    """A gate reason carrying a command_policy.HOST_PROTECTED rule (the operator's credential stores / container
+    engine, or post-exploitation of the target's host): a human decides EACH such request — a session's blanket
+    auto-approve does not cover it."""
+    if not reason:
+        return False
+    from . import command_policy as _cpol
+    return any(i in _cpol.HOST_PROTECTED for i in _cpol.rule_ids_of(reason))
+
+
 # The two documented legacy false positives: `john` / `format X:` matched anywhere in the string, so
 # `grep john /etc/passwd` or `echo format c:` escalated. They now count only in COMMAND position (start of
 # a segment, after a wrapper like sudo/xargs, or inside a quoted `-c '…'`); every other legacy hit is kept.
@@ -438,9 +448,13 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
         rf = redirect_follow_reason(cmd, doc)
         if rf:
             reasons.append((3, rf))
+        if hosts:  # a shell HTTP client (curl / wget / python requests …): its payload can carry RCE commands
+            reasons.extend((0, r) for r in _cp.payload_escalation_reasons(*_cp.http_client_payloads(cmd)))
     elif tool_name in _WEB_TOOLS and isinstance(tool_input, dict):
         url = str(tool_input.get("url") or "").strip()
         method = str(tool_input.get("method") or "GET").strip().upper()
+        reasons.extend((0, r) for r in _cp.payload_escalation_reasons(
+            url, tool_input.get("body"), tool_input.get("headers"), tool_input.get("params")))
         if tool_name == "http_request" and method not in _HTTP_SAFE_METHODS:
             reasons.append((3, f"a state-changing HTTP request ({method})"))
         ep = _url_endpoint(url)
@@ -1347,7 +1361,7 @@ def build_options(
                                     shell=("bash" if _in_box else
                                            _operator_shell.classify_shell_arg(_shell) if _shell else None),
                                     in_container=_in_box, sandboxed=_boxed)
-        if not reason or session_id in _AUTO_APPROVE:
+        if not reason or (session_id in _AUTO_APPROVE and not host_protected_reason(reason)):
             # Explicit allow (not `{}`): agents run whatever they need freely; we escalate ONLY on
             # sudo/admin/destructive. Returning `{}` would defer to the CLI's own heuristics, which
             # intermittently prompt on benign file-writing commands. NB: this also waives the CLI's
