@@ -105,6 +105,27 @@ def runtime_supports_controls(runtime: str | None) -> bool:
     return (runtime or "claude") in ORCHESTRATOR_RUNTIMES
 
 
+def overseer_seat(pentest: dict | None) -> dict:
+    """{runtime, model, provider_id} the orchestrator (overseer) runs on: an explicit 'overseer' / 'orchestrator'
+    roster seat; else the ROSTER's own runtime/model (the first seat on a runtime that wires the decision tools)
+    — not the CLI's default model, which `engage --orchestrator --model X` silently used before. The pentest's
+    `orchestrator_model` (engage --orchestrator-model) overrides the model."""
+    p = pentest or {}
+    seats = [a for a in (p.get("agents") or []) if isinstance(a, dict)]
+    seat = next((a for a in seats if (a.get("role") or "").strip().lower() in ("overseer", "orchestrator")
+                 and (a.get("runtime") or "").strip()), None)
+    if seat is None:
+        seat = next((a for a in seats if runtime_supports_controls((a.get("runtime") or "").strip().lower() or None)
+                     and (a.get("model") or a.get("runtime"))), None)
+    out = {"runtime": ((seat or {}).get("runtime") or "claude").strip().lower(),
+           "model": (seat or {}).get("model") or None, "provider_id": (seat or {}).get("provider_id") or None}
+    if not runtime_supports_controls(out["runtime"]):
+        out = {"runtime": "claude", "model": None, "provider_id": None}
+    if (p.get("orchestrator_model") or "").strip():
+        out["model"] = p["orchestrator_model"].strip()
+    return out
+
+
 # ==========================================================================================================
 # Persistence (mirrors autonomy._doc / _save).
 # ==========================================================================================================

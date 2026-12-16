@@ -123,6 +123,8 @@ class PentestBody(BaseModel):
                                                           "by the normal pipeline rule (0 = never proceed).")
     orchestrator_token_budget: int | None = Field(default=None, description="Separate token budget for the "
                                                   "orchestrator seat so coordination can't starve workers.")
+    orchestrator_model: str | None = Field(default=None, description="Model of the orchestrator seat when the "
+                                           "roster has no overseer seat (default: the roster's own model).")
     orchestrator_gates_helpers: bool = Field(default=False, description="Make spawn_subagent helpers go through "
                                              "the orchestrator as proposals too (default: helpers are tactical, "
                                              "not gated).")

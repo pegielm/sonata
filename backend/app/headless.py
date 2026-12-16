@@ -109,6 +109,7 @@ class EngageConfig:
     orchestrator_mode: bool = False
     orchestrator_decision_timeout_s: float | None = None
     orchestrator_token_budget: int | None = None
+    orchestrator_model: str | None = None  # the overseer's model (default: the roster's --model)
     out: str | None = None
     fail_on: str | None = None       # info|low|medium|high|critical → exit 2 at/above
     as_json: bool = False
@@ -334,6 +335,7 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         "orchestrator_mode": bool(cfg.orchestrator_mode),
         "orchestrator_decision_timeout_s": cfg.orchestrator_decision_timeout_s,
         "orchestrator_token_budget": cfg.orchestrator_token_budget,
+        **({"orchestrator_model": cfg.orchestrator_model} if cfg.orchestrator_model else {}),
         "flag_gate": True, "auto_proceed": True, "agents": [],
         # The headless runner answers its own gates (below); the server-side autonomy task leaves it alone.
         "_headless": True, "autonomy": cfg.autonomy, "standing_instructions": cfg.instructions,
@@ -932,6 +934,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                          "writes + 0.1 x cache reads + output); at 85%% agents wrap up, at the cap spawning stops")
     ap.add_argument("--orchestrator", dest="orchestrator_mode", action="store_true",
                     help="orchestrator mode: the overseer drives the engagement (queue + spawn proposals)")
+    ap.add_argument("--orchestrator-model", dest="orchestrator_model",
+                    help="model for the orchestrator (overseer) seat (default: --model, on the roster's runtime)")
     ap.add_argument("--orchestrator-timeout", dest="orchestrator_decision_timeout_s", type=float,
                     help="seconds a spawn proposal waits before auto-proceeding (0 = never; default 180)")
     ap.add_argument("--orchestrator-token-budget", dest="orchestrator_token_budget", type=int,
@@ -1012,6 +1016,7 @@ def config_from_args(args: argparse.Namespace) -> EngageConfig:
         orchestrator_mode=getattr(args, "orchestrator_mode", False),
         orchestrator_decision_timeout_s=getattr(args, "orchestrator_decision_timeout_s", None),
         orchestrator_token_budget=getattr(args, "orchestrator_token_budget", None),
+        orchestrator_model=getattr(args, "orchestrator_model", None),
         target_start_cmd=args.target_start_cmd, target_health_url=args.target_health_url,
         target_cwd=args.target_cwd,
         sandbox=getattr(args, "sandbox", "off") or "off", sandbox_image=getattr(args, "sandbox_image", None),

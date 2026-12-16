@@ -914,10 +914,13 @@ def check_autonomy(pentest: dict) -> list[dict]:
 # ==================================================================================================
 def _orchestrator_seat_runtime(pentest: dict) -> str:
     """The runtime the orchestrator (overseer) seat will run on: an 'overseer'/'orchestrator' roster seat's
-    runtime, else 'claude' (the default overseer runtime)."""
+    runtime (even an unsupported one — that is what check_orchestrator reports), else what
+    orchestrator.overseer_seat picks from the roster."""
+    from . import orchestrator as _orch
+
     seat = next((a for a in _roster(pentest) if (a.get("role") or "").strip().lower()
                  in ("overseer", "orchestrator") and (a.get("runtime") or "").strip()), None)
-    return _seat_runtime(seat) if seat else "claude"
+    return _seat_runtime(seat) if seat else _orch.overseer_seat(pentest)["runtime"]
 
 
 def check_orchestrator(pentest: dict) -> list[dict]:

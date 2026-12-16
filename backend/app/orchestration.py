@@ -1533,12 +1533,11 @@ async def _ensure_orchestrator(pentest: dict):
                 return ov
         except Exception:
             log.exception("resuming the orchestrator session failed (pentest=%s)", pid)
-    # No overseer ever ran for this pentest — start one on the configured seat (else the claude default).
-    seat = next((a for a in PENTESTS.get(pid, pentest).get("agents", [])
-                 if a.get("role") in ("overseer", "orchestrator") and (a.get("runtime") or "").strip()), {})
+    # No overseer ever ran for this pentest — start one on the configured seat, else the roster's runtime/model.
+    seat = _orch.overseer_seat(PENTESTS.get(pid, pentest))
     try:
         body = AssistantBody(pentest_id=pid, kind="overseer", model=seat.get("model"),
-                             runtime=(seat.get("runtime") or "claude"), provider_id=seat.get("provider_id"))
+                             runtime=seat.get("runtime") or "claude", provider_id=seat.get("provider_id"))
         await launch_assistant(body)
     except Exception:
         log.exception("launching the orchestrator session failed (pentest=%s)", pid)
