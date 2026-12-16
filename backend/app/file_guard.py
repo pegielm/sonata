@@ -159,14 +159,24 @@ def verdict(tool_name: str, tool_input: dict | None, *, cwd: str | None,
     return path_verdict(raw, write=write, cwd=cwd, pentest=pentest)
 
 
-def path_verdict(raw: str, *, write: bool, cwd: str | None,
-                 pentest: dict | None = None) -> tuple[str, str] | None:
+def protected_verdict(raw: str, *, write: bool, cwd: str | None) -> tuple[str, str] | None:
+    """("deny", reason) when the path is a protected root (read: secret roots; write: + protected write roots)."""
     p = _resolve(raw, cwd)
     what = "write to" if write else "read"
     if any(_under(p, r) for r in secret_read_roots()) and not _carved_out(p):
         return "deny", f"agents may not {what} {p} (sonata data / credential store)"
     if write and any(_under(p, r) for r in protected_write_roots()) and not _carved_out(p):
         return "deny", f"agents may not write to {p} (sonata source, credential, start-up or profile location)"
+    return None
+
+
+def path_verdict(raw: str, *, write: bool, cwd: str | None,
+                 pentest: dict | None = None) -> tuple[str, str] | None:
+    p = _resolve(raw, cwd)
+    what = "write to" if write else "read"
+    pv = protected_verdict(raw, write=write, cwd=cwd)
+    if pv:
+        return pv
     allowed: list[Path] = []
     if cwd:
         allowed.append(Path(cwd))
@@ -233,13 +243,16 @@ def shell_verdicts(command: str, *, cwd: str | None, pentest: dict | None = None
             continue
         seen.add((raw, write))
         lit = _posix_literal(raw)
-        if lit in _SHELL_DEV_OK or lit.startswith(_SHELL_ANY_OK):
-            continue
-        if not write and (lit in _SHELL_READ_FILES or lit.startswith(_SHELL_READ_OK)):
-            continue
         if "*" in lit or "?" in lit:
             lit = lit.split("*", 1)[0].split("?", 1)[0] or "/"
-        v = path_verdict(lit, write=write, cwd=cwd, pentest=pentest)
+        # protected roots FIRST: a token file or data dir can live under /tmp or /opt too
+        v = protected_verdict(lit, write=write, cwd=cwd)
+        if v is None:
+            if lit in _SHELL_DEV_OK or lit.startswith(_SHELL_ANY_OK):
+                continue
+            if not write and (lit in _SHELL_READ_FILES or lit.startswith(_SHELL_READ_OK)):
+                continue
+            v = path_verdict(lit, write=write, cwd=cwd, pentest=pentest)
         if v is None:
             continue
         what = "write to" if write else "read"
