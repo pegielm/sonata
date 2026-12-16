@@ -324,7 +324,10 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     pentest: dict[str, Any] = {
         "id": pid, "name": cfg.name, "mode": cfg.mode, "target_address": cfg.target,
         "targets": list(cfg.targets or ([cfg.target] if cfg.target else [])),
-        "working_dir": cfg.working_dir, "scope": cfg.scope, "flag_format": cfg.flag_format,
+        # --dir is the ONLY way source reaches the agents; a relative one is resolved now (not later against
+        # whatever directory a runtime happens to start in).
+        "working_dir": str(Path(cfg.working_dir).expanduser().resolve()) if cfg.working_dir else None,
+        "scope": cfg.scope, "flag_format": cfg.flag_format,
         "target_start_cmd": cfg.target_start_cmd, "target_health_url": cfg.target_health_url,
         "target_cwd": cfg.target_cwd,
         "sandbox": cfg.sandbox, "sandbox_image": cfg.sandbox_image,
@@ -346,6 +349,12 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         db.put("pentests", pid, pentest)
     except Exception:
         pass
+    if not pentest["working_dir"]:
+        # No --dir: a FRESH, EMPTY workspace under the data dir — never the directory sonata was started from
+        # (which may hold a copy of the target's source a black-box run must not see).
+        from .state import _data_dir
+
+        log(f"workspace: {_data_dir(pentest)} (fresh, no source - pass --dir for a white-box run)")
 
     # 2. roster.
     try:
