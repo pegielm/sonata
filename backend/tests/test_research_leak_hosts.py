@@ -9,7 +9,7 @@ from app import research as R
 from app.knowledge import knowledge
 from app.state import PENTESTS, _outputs_dir
 
-SCOPE = "In scope: app.acme.test:443. Test accounts: alice / Fern-alice-2026."
+SCOPE = "In scope: app.acme.test:443. Test accounts: alice / Acme-alice-2031."
 
 
 def _p():
@@ -48,8 +48,8 @@ def test_hosts_discovered_on_the_target():
 def test_scope_credentials_and_flags():
     p = _p()
     try:
-        assert "credential" in R.query_leak("Fern-alice-2026", p)
-        assert "flag marker" in R.query_leak("SONATA-LAB{stockroom-0000}", p)
+        assert "credential" in R.query_leak("Acme-alice-2031", p)
+        assert "flag marker" in R.query_leak("ACME-LAB{stockroom-0000}", p)
         assert R.query_leak("Apache 2.4.49 path traversal CVE-2021-41773", p) is None
         assert R.query_leak("werkzeug 3.1.9 vulnerabilities", p) is None
     finally:

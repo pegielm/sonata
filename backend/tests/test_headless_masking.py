@@ -10,10 +10,10 @@ from pathlib import Path
 from app import export as X
 from app import headless, loot
 
-SCOPE = ("In scope: 127.0.0.1:5101-5102. Test accounts: web alice / Fern-alice-2026 (customer); "
-         "API eve / Fern-eve-2026. Out of scope: everything else.")
-FLAG = "SONATA-LAB{stockroom-1234abcd}"
-DBPASS = "Lab-Billing-Db-Pass-91"
+SCOPE = ("In scope: 127.0.0.1:5101-5102. Test accounts: web alice / Acme-alice-2031 (customer); "
+         "API eve / Acme-eve-2031. Out of scope: everything else.")
+FLAG = "ACME-LAB{stockroom-1234abcd}"
+DBPASS = "Demo-Db-Pass-73"
 
 
 def _setup(tmp_path: Path):
@@ -23,14 +23,14 @@ def _setup(tmp_path: Path):
                 where_found="config.py")
     loot.record(str(base), kind="flag", title="stockroom flag", value=FLAG, where_found="/sync")
     findings = [{"id": "f1", "title": "Hard-coded DB password", "severity": "high", "status": "validated",
-                 "detail": f"config.py has password={DBPASS}; logged in as alice with Fern-alice-2026",
+                 "detail": f"config.py has password={DBPASS}; logged in as alice with Acme-alice-2031",
                  "evidence": {"snippet": f"flag {FLAG}"}}]
     data_rows = [{"kind": "report", "title": "Executive Summary",
-                  "body": f"We captured {FLAG} and reused {DBPASS}. Alice's password Fern-alice-2026 worked."},
+                  "body": f"We captured {FLAG} and reused {DBPASS}. Alice's password Acme-alice-2031 worked."},
                  {"kind": "flag", "body": FLAG}]
     summary = {"name": "t", "mode": "pentest", "pentest_id": None, "flags": [FLAG], "errors": []}
     (base / "transcript.jsonl").write_text(
-        json.dumps({"kind": "tool_result", "output": f"pw {DBPASS} flag {FLAG} acct Fern-eve-2026"}) + "\n"
+        json.dumps({"kind": "tool_result", "output": f"pw {DBPASS} flag {FLAG} acct Acme-eve-2031"}) + "\n"
         + "not json " + DBPASS + "\n", encoding="utf-8")
     return base, findings, data_rows, summary
 
@@ -45,7 +45,7 @@ def test_outputs_are_masked_by_default(tmp_path):
     out = tmp_path / "out"
     headless._write_outputs(out, str(base), findings, data_rows, summary, mode="pentest", scope_text=SCOPE)
     text = _all_text(out)
-    for secret in (FLAG, DBPASS, "Fern-alice-2026", "Fern-eve-2026"):
+    for secret in (FLAG, DBPASS, "Acme-alice-2031", "Acme-eve-2031"):
         assert secret not in text, secret
     assert "masked]" in (out / "report.md").read_text(encoding="utf-8")
     json.loads((out / "findings.json").read_text(encoding="utf-8"))  # still valid JSON
@@ -90,7 +90,7 @@ def test_cli_flags():
 
 def test_scope_secret_values():
     vals = X.scope_secret_values(SCOPE)
-    assert vals == ["Fern-alice-2026", "Fern-eve-2026"]
+    assert vals == ["Acme-alice-2031", "Acme-eve-2031"]
     assert X.scope_secret_values("password: Winter2024! and http://bob:S3cret-pw@app.test/ admin:hunter22") == \
         ["Winter2024!", "S3cret-pw", "hunter22"]
     # host:port, CIDRs and prose are not secrets

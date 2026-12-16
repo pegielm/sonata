@@ -773,7 +773,7 @@ def _build_report_md(cfg: EngageConfig, data_rows: list[dict], findings: list[di
     return "\n".join(lines)
 
 
-# A CTF-style flag marker (FLAG{…}, HTB{…}, SONATA-LAB{…}): loot in a pentest / bug-bounty report.
+# A CTF-style flag marker (FLAG{…}, HTB{…}, ACME-CTF{…}): loot in a pentest / bug-bounty report.
 _FLAG_MARKER = re.compile(r"(?<![A-Za-z0-9_$])[A-Z][A-Z0-9_-]{2,24}\{[^{}\s]{3,160}\}")
 
 
