@@ -1100,7 +1100,8 @@ def make_spawn_callback(
             prop = _orch.create_proposal(
                 pid, role=role, brief=str(args.get("context") or ""),
                 target=str(args.get("target") or args.get("refs") or "") or None,
-                requested_by=parent_id or "", reason="agent spawn request", refs=args.get("refs"),
+                requested_by=parent_id or "", proposer=parent_id or "", reason="agent spawn request",
+                refs=args.get("refs"),
                 model=c_model, runtime=c_runtime, provider_id=c_provider,
                 extra={"name": args.get("name"), "parent_id": parent_id, "parent_refs": parent_refs,
                        "depth": depth + 1, "mcp_ids": c_mcp, "reasoning_effort": c_effort,
@@ -1172,8 +1173,14 @@ def _depth_limit(pentest: dict) -> int:
 
 
 async def _inform_requester(pentest: dict, prop: dict, text: str) -> None:
-    """Tell the agent that requested a spawn how its proposal was resolved (if it is still live)."""
-    rid = prop.get("requested_by")
+    """Tell the agent that PROPOSED a spawn how its proposal was resolved (if it is still live). Only the proposer:
+    a platform-made proposal (validation coverage, the watchdog, a retest) notifies nobody — its `requested_by`
+    is attribution, and that session never asked for the spawn. Proposals stored before `proposer` existed fall
+    back to requested_by for an agent's own spawn request only."""
+    if "proposer" in prop:
+        rid = prop.get("proposer") or ""
+    else:
+        rid = prop.get("requested_by") if prop.get("reason") == "agent spawn request" else ""
     agent = live_get(rid or "")
     if agent is None or _is_stopped(rid or ""):
         return

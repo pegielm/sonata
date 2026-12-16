@@ -266,12 +266,16 @@ def take_batch(pid: str, *, max_items: int = DEFAULT_BATCH_ITEMS,
 def create_proposal(pid: str, *, role: str, brief: str = "", target: str | None = None,
                      requested_by: str = "", reason: str = "", model: str | None = None,
                      runtime: str | None = None, provider_id: str | None = None,
-                     refs: str | None = None, extra: dict | None = None) -> dict:
+                     refs: str | None = None, extra: dict | None = None, proposer: str | None = None) -> dict:
     """Record a pending spawn proposal and enqueue a spawn_proposal work item that references it. The caller
-    (orchestration) keeps the launch spec in `extra` so it can relaunch on approval without a live closure."""
+    (orchestration) keeps the launch spec in `extra` so it can relaunch on approval without a live closure.
+    `requested_by` is attribution (whose work it continues); `proposer` is the agent session that ASKED for the
+    spawn — the only one told how it was decided (platform-made proposals — validation coverage, the watchdog,
+    an operator retest — have none, so no agent gets a notice about a spawn it never requested)."""
     prop = {
         "id": uuid.uuid4().hex[:12], "role": role, "brief": brief, "target": target,
-        "requested_by": requested_by, "reason": reason, "created_at": time.time(), "status": "pending",
+        "requested_by": requested_by, "proposer": proposer or "", "reason": reason, "created_at": time.time(),
+        "status": "pending",
         "decided_by": None, "decided_at": None, "decision": None, "decision_reason": "",
         "spec": {"role": role, "context": brief, "target": target, "refs": refs, "model": model,
                  "runtime": runtime, "provider_id": provider_id, **(extra or {})},

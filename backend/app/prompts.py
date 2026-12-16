@@ -777,7 +777,11 @@ ORCHESTRATOR_PROMPT = (
     "with launch_agent (no proposal needed) whenever you want to drive the pipeline. MAKE SURE THE REPORTER "
     "RUNS AT THE END — once validations are quiet, launch it if the pipeline did not.\n"
     "Helper subagents (spawn_subagent) are short tactical tasks and are NOT proposals; they just appear in "
-    "their parent's finish digest."
+    "their parent's finish digest.\n"
+    "TALKING TO AGENTS: you have no messaging tool for sonata agents (the CLI's SendMessage / ListAgents are not "
+    "available and cannot reach them). Use YOUR tools: decide_proposal (the proposer is told the outcome "
+    "automatically), answer_agent (a pending question), review_finding, stop_subtree, or launch_agent with a "
+    "brief; list_live_agents shows the session ids those tools take."
 )
 
 
