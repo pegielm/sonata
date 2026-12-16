@@ -626,11 +626,18 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
             any_ok = True
             img = in_box
             if img == _default_sandbox_image():
-                out.append(_check(f"runtimes.cli_image:{rt}", "warn", "runtimes",
+                # The stock image certainly has no agent CLI: every worker would die at once with exit 127, so
+                # this blocks. A custom default ($SONATA_SANDBOX_IMAGE) may ship one: warn only.
+                from . import sandbox as _sandbox
+                stock = img == _sandbox.DEFAULT_IMAGE
+                out.append(_check(f"runtimes.cli_image:{rt}", "error" if stock else "warn", "runtimes",
                                   f"{rt} CLI runs in the sandbox image",
                                   f"The '{rt}' workers run inside the sandbox container, but the image is the "
-                                  f"default '{img}', which ships no agent CLI. Build the worker image "
-                                  "(`make worker-image` -> sonata-worker) and set the sandbox image to it.",
+                                  f"default '{img}', which "
+                                  + ("ships no agent CLI, so every worker would fail at start" if stock
+                                     else "may not ship the agent CLI")
+                                  + ". Build the worker image (`make worker-image` -> sonata-worker) and set the "
+                                  "sandbox image to it (`--sandbox-image sonata-worker`).",
                                   field="sandbox_image"))
             else:
                 out.append(_check(f"runtimes.cli_in_sandbox:{rt}", "info", "runtimes",

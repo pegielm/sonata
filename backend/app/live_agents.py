@@ -624,7 +624,8 @@ class LiveAgent:
             elif not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
                 self._end_reason, self._end_detail = classify_error(exc)
                 await self.publish(
-                    {"kind": "error", "session_id": self.session_id, "message": f"{type(exc).__name__}: {exc}"}
+                    {"kind": "error", "session_id": self.session_id,
+                     "message": f"{type(exc).__name__}: {exc}{_cli_not_found_hint(exc, self.session_id)}"}
                 )
         finally:
             reason = "stopped" if self._stop else getattr(self, "_end_reason", "completed")
@@ -654,6 +655,22 @@ def is_expected_exit_error(text: str) -> bool:
     t = str(text or "")
     return time.time() < _EXPECTED_EXIT_UNTIL and "exit code" in t.lower() and (
         "message reader" in t.lower() or "command failed" in t.lower())
+
+
+def _cli_not_found_hint(exc: BaseException, session_id: str | None = None) -> str:
+    """Exit 127 is the shell's 'command not found': name the likely cause instead of a bare exit code."""
+    t = str(exc or "").lower()
+    if "exit code 127" not in t and "exit code: 127" not in t:
+        return ""
+    try:
+        from . import sandbox as _sandbox
+        boxed = _sandbox.sandboxed_session(session_id)
+    except Exception:  # noqa: BLE001
+        boxed = False
+    if boxed:
+        return (" — the agent CLI was not found inside the sandbox container. Use an image that ships it "
+                "(`make worker-image` builds sonata-worker) as the sandbox image.")
+    return " — the agent CLI (or a command it needs) was not found. Check that the runtime's CLI is installed."
 
 
 class _ExpectedExitFilter(logging.Filter):
