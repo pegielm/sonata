@@ -1628,8 +1628,8 @@ _PATH_OPTS: dict[str, dict[str, bool]] = {
     "hydra": {"-L": False, "-P": False, "-C": False, "-o": True},
     "openssl": {"-in": False, "-out": True, "-inkey": False},
 }
-_PATHISH = re.compile(r"^(?:/|~|\$\{?HOME\b|\$\{?[A-Z_][A-Z0-9_]*\}?[\\/]|%[A-Za-z_]+%|\$env:|[A-Za-z]:[\\/]|\.\.(?:[\\/]|$))"
-                      r"|[\\/]\.\.(?:[\\/]|$)")
+_PATHISH = re.compile(r"^(?:/|~|\$\{?HOME\b|\$\{?[A-Z_][A-Z0-9_]*\}?(?:[\\/]|$)|%[A-Za-z_]+%|\$env:|[A-Za-z]:[\\/]|"
+                      r"\.\.(?:[\\/]|$))|[\\/]\.\.(?:[\\/]|$)")  # a bare $VAR: resolved (it may name a file)
 _REMOTE_SPEC = re.compile(r"^[^/\\:]+:(?![\\/])|^[^/\\]+@[^/\\]+:")  # scp / rsync host:path (not C:\…)
 
 

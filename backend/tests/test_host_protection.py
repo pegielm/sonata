@@ -176,6 +176,15 @@ def test_shell_reads_of_protected_roots_are_refused(ws, tmp_path, rel):
     assert hard_deny_reason("Bash", {"command": f"cp {target} ./x"}, pentest=PT, cwd=str(ws))
 
 
+def test_token_file_variable_is_refused_when_set(ws, tmp_path, monkeypatch):
+    tok = tmp_path / "home" / ".config" / "sonata" / "claude-token"
+    monkeypatch.setenv("SONATA_CLAUDE_TOKEN_FILE", str(tok))
+    for cmd in ("cat $SONATA_CLAUDE_TOKEN_FILE", "cat ${SONATA_CLAUDE_TOKEN_FILE}", "cp $SONATA_CLAUDE_TOKEN_FILE x"):
+        assert hard_deny_reason("Bash", {"command": cmd}, pentest=PT, cwd=str(ws)), cmd
+    # an unknown variable stays a workspace-relative name (no new noise)
+    assert hard_deny_reason("Bash", {"command": "cat $OUTFILE"}, pentest=PT, cwd=str(ws)) is None
+
+
 def test_shell_write_into_protected_write_root_is_refused(ws, tmp_path):
     rc = (tmp_path / "home" / ".bashrc").as_posix()
     assert hard_deny_reason("Bash", {"command": f"echo 'x' >> {rc}"}, pentest=PT, cwd=str(ws))
