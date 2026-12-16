@@ -376,9 +376,71 @@ async def nvd_slot(has_key: bool) -> str | None:
 # ---------------------------------------------------------------------------------------------------------
 # Query privacy
 # ---------------------------------------------------------------------------------------------------------
+# Hostnames that only exist inside some network: naming one in a public search leaks the target's topology.
+_INTERNAL_SUFFIXES = (".internal", ".local", ".lan", ".corp", ".intranet", ".localdomain", ".home.arpa", ".private",
+                      ".intra", ".priv", ".home", ".localhost")
+
+
+def _is_private_ip(host: str) -> bool:
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+
+
+def _registrable(host: str) -> str:
+    parts = [p for p in host.lower().split(".") if p]
+    return ".".join(parts[-2:]) if len(parts) >= 2 else ""
+
+
+def discovered_hosts(pentest: dict | None) -> set[str]:
+    """Hostnames the agents found ON the target (knowledge data / endpoint / surface records, finding locations):
+    hosts of URLs and host:port pairs that are internal-looking (internal suffixes, single-label names, private
+    IPs) or share a registrable domain with an in-scope target. Public third-party hosts a record merely mentions
+    (github.com, a CDN) are not included."""
+    import re
+
+    if not pentest or not pentest.get("id"):
+        return set()
+    try:
+        from .knowledge import knowledge
+        from .state import _outputs_dir
+
+        base = _outputs_dir(pentest)
+        rows = list(knowledge.list_data(base)) + list(knowledge.list_findings(base))
+    except Exception:  # noqa: BLE001 — no knowledge store yet
+        return set()
+    from . import finding_gate
+
+    target_domains = {d for d in (_registrable(h) for h in finding_gate.engagement_target_hosts(
+        finding_gate.engagement_targets(pentest))) if d and not _is_private_ip(d)}
+    out: set[str] = set()
+    rx = re.compile(r"(?:[a-z][a-z0-9+.-]*://)([a-z0-9][a-z0-9.\-]*[a-z0-9])|"
+                    r"(?<![\w.@/-])([a-z0-9][a-z0-9.\-]*[a-z0-9]):\d{2,5}\b|"
+                    r"(?<![\w@/-])((?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+)\b", re.I)
+    for r in rows:
+        text = " ".join(str(r.get(k) or "") for k in ("title", "location", "body", "detail", "target", "sink"))
+        for m in rx.finditer(text):
+            h = (m.group(1) or m.group(2) or m.group(3) or "").lower().strip(".")
+            if not h or len(h) < 3:
+                continue
+            internal = h.endswith(_INTERNAL_SUFFIXES) or _is_private_ip(h)
+            single = "." not in h and not h.isdigit() and (m.group(1) or m.group(2)) is not None
+            same_org = _registrable(h) in target_domains and "." in h
+            if (internal or single or same_org) and not re.fullmatch(r"[\w-]+\.(?:py|js|ts|php|rb|go|java|html?|"
+                                                                     r"json|ya?ml|txt|md|cfg|conf|ini|sh|sql)", h):
+                out.add(h)
+    return out
+
+
 def query_leak(text: str, pentest: dict | None) -> str | None:
-    """Reason to refuse sending ``text`` off the machine: it names an in-scope target host/address or contains
-    a recorded loot value. None = fine."""
+    """Reason to refuse sending ``text`` off the machine: it names an in-scope target host/address, an internal
+    hostname (*.internal / *.local / *.lan / *.corp …, a private IP) or a host the agents discovered on the target
+    (single-label service names, sibling hosts of the target's domain), or contains a recorded loot value.
+    None = fine."""
     t = (text or "").lower()
     if not t or not pentest:
         return None
@@ -392,6 +454,28 @@ def query_leak(text: str, pentest: dict | None) -> str | None:
             continue
         if _scope.normalize_host(tok) and in_target_scope(tok, pentest):
             return f"it names the in-scope target '{tok}'"
+        host = tok.rsplit(":", 1)[0] if tok.count(":") == 1 else tok
+        if host.endswith(_INTERNAL_SUFFIXES):
+            return f"it names the internal hostname '{host}'"
+        if _is_private_ip(host):
+            return f"it names the private address '{host}'"
+    try:  # credentials the operator wrote into the scope (test accounts) never go to a search engine either
+        from . import export as _x
+
+        for v in _x.scope_secret_values(str(pentest.get("scope") or "")):
+            if v.lower() in t:
+                return "it contains a credential from the engagement scope"
+    except Exception:  # noqa: BLE001
+        pass
+    if re.search(r"(?<![a-z0-9_$])[a-z][a-z0-9_-]{2,24}\{[^{}\s]{3,160}\}", t) and \
+            str(pentest.get("mode") or "pentest") != "ctf":
+        return "it contains a flag marker (loot)"
+    found = discovered_hosts(pentest)
+    if found:
+        words = set(re.findall(r"[a-z0-9][a-z0-9.\-]*[a-z0-9]", t))
+        hit = sorted(h for h in found if h in words)
+        if hit:
+            return f"it names '{hit[0]}', a host discovered on the target"
     if not pentest.get("id"):
         return None
     try:
