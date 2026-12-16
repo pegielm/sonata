@@ -1406,6 +1406,10 @@ _CRED_OPERATOR = re.compile(
     r"Library[\\/]+(?:Application Support[\\/]+(?:Google[\\/]+Chrome|Firefox|Microsoft Edge)|Keychains|Cookies))",
     re.I)
 _PROC_ENVIRON = re.compile(r"/proc/(?:self|\d+|\*|\$\$|\$\{?\w+\}?|thread-self)/(?:task/\S+/)?environ\b", re.I)
+# Reading an agent runtime's own credential variable (the CLI's env may carry it when its scrub is unavailable).
+_RUNTIME_CRED_VAR = re.compile(r"(?:\$\{?|%|\$env:)(?:ANTHROPIC_(?:API_KEY|AUTH_TOKEN)|CLAUDE_CODE_OAUTH_TOKEN|"
+                               r"OPENAI_API_KEY|CODEX_API_KEY|COPILOT_GITHUB_TOKEN|GH_TOKEN|GITHUB_TOKEN|"
+                               r"CURSOR_API_KEY|SONATA_TOKEN)\b", re.I)
 _PS_ENV_DUMP = re.compile(r"(?:\b(?:get-childitem|gci|dir|ls|get-item)\s+(?:-path\s+)?['\"]?env:[\\/]?['\"]?(?:\s|$|[;|)])|"
                           r"\[(?:system\.)?environment\]::getenvironmentvariables\s*\(\s*\))", re.I)
 # A container-engine / system control socket (docker.sock, containerd, podman, the Windows docker pipe), a
@@ -1493,7 +1497,7 @@ def _host_rules(command: str, acc: _Acc) -> None:
         acc.add("credential-access", "touches the operator's cloud / registry / browser / developer credential "
                 "stores (~/.docker/config.json, ~/.kube, ~/.aws, ~/.config/gh, ~/.netrc, browser profiles, ...)",
                 "cred-operator-secrets")
-    if _PROC_ENVIRON.search(text) or _PS_ENV_DUMP.search(text):
+    if _PROC_ENVIRON.search(text) or _PS_ENV_DUMP.search(text) or _RUNTIME_CRED_VAR.search(text):
         acc.add("credential-access", "dumps the environment (/proc/*/environ, env:) - it can hold tokens / keys",
                 "cred-env-dump")
     if _ENGINE_SOCKET.search(text):

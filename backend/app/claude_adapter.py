@@ -594,6 +594,46 @@ def _disallowed_tools(role_def: Role, pentest_id: str | None) -> list[str]:
     return out
 
 
+# ---- CLAUDE_CODE_SUBPROCESS_ENV_SCRUB needs the CLI's own sandbox on Linux --------------------------------------
+# With the scrub ON the CLI wraps every Bash call in its sandbox (bubblewrap + socat on Linux); when those are
+# missing EVERY Bash call fails ("Sandbox is required but failed to initialize: socat not installed") — the
+# shell was unusable on Linux/WSL hosts. Set it only where it works; elsewhere sonata's own env quarantine
+# (envguard: provider/API credentials are moved out of os.environ before any agent starts) still applies and the
+# gate escalates environment dumps (cred-env-dump).
+SCRUB_INSTALL_HINT = "sudo apt-get install bubblewrap socat"
+_SCRUB_WARNED = False
+
+
+def subprocess_scrub_support(*, platform: str | None = None,
+                             which: Callable[[str], str | None] | None = None) -> tuple[bool, str]:
+    """(supported, why-not) for the Claude CLI's subprocess env scrub on THIS host. Linux needs bwrap + socat on
+    PATH; Windows and macOS need nothing extra."""
+    import shutil
+    import sys
+
+    plat = (platform or sys.platform).lower()
+    which = which or shutil.which
+    if plat.startswith("linux"):
+        missing = [b for b in ("bwrap", "socat") if not which(b)]
+        if missing:
+            return False, (f"the Claude CLI's shell sandbox needs {' and '.join(missing)} (not on PATH); install "
+                           f"with `{SCRUB_INSTALL_HINT}`")
+    return True, ""
+
+
+def _scrub_env() -> dict[str, str]:
+    global _SCRUB_WARNED
+    ok, why = subprocess_scrub_support()
+    if ok:
+        return {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    if not _SCRUB_WARNED:
+        _SCRUB_WARNED = True
+        log.warning("Claude CLI subprocess env scrub disabled: %s. Shell commands still run without provider "
+                    "credentials in sonata's environment (envguard), but the Claude CLI's own credential may be "
+                    "visible to them.", why)
+    return {}
+
+
 def build_options(
     session_id: str,
     publish: Publish,
@@ -1391,7 +1431,7 @@ def build_options(
         # cloud credentials from the environment of every shell / hook it spawns.
         env={
             **_envguard.runtime_auth("claude"),
-            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+            **_scrub_env(),  # only where the CLI's sandbox can start (bwrap + socat on Linux)
             "ENABLE_TOOL_SEARCH": "false",
             # Point the SDK's Bash tool at the SAME Git Bash the shared resolver picked, so the Claude runtime
             # and the own-loop agree on the shell. Only when the resolved kind is git-bash — the SDK

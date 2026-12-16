@@ -62,6 +62,8 @@ def test_claude_options_env(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-o")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-a")
     envguard.quarantine()
+    # the scrub is set only where the CLI's sandbox can start (bwrap + socat on Linux) — see test_env_scrub.py
+    monkeypatch.setattr(claude_adapter, "subprocess_scrub_support", lambda **_k: (True, ""))
 
     async def pub(_e):
         return None

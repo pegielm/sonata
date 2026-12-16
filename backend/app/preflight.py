@@ -644,6 +644,8 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
                 out += check_claude_sandbox_auth(pentest, auth=claude_auth)
             continue
         state = login(rt)
+        if rt == "claude" and state != "no-cli":
+            out += check_claude_env_scrub(which=which)
         if state == "no-cli" or (state == "unknown" and not which(_cli_name(rt))):
             out.append(_check(f"runtimes.cli_missing:{rt}", "error", "runtimes", f"{rt} CLI not installed",
                               f"A seat uses the '{rt}' runtime but its CLI is not on PATH. Install and log in to "
@@ -693,6 +695,21 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
                                      "cannot record") + ". Move this seat to claude / copilot / openai.",
                                   field="agents", fix=fix))
     return out
+
+
+def check_claude_env_scrub(*, which: Callable[[str], str | None] | None = None,
+                           platform: str | None = None) -> list[dict]:
+    """Claude on the HOST: the CLI's subprocess env scrub needs its shell sandbox (bwrap + socat on Linux).
+    Without them sonata does not enable the scrub (or every Bash call would fail) — say so, with the fix."""
+    from . import claude_adapter
+
+    ok, why = claude_adapter.subprocess_scrub_support(platform=platform, which=which)
+    if ok:
+        return []
+    return [_check("runtimes.claude_env_scrub", "warn", "runtimes", "Claude shell env scrub unavailable",
+                   f"{why}. Agents' shells still work and never see sonata's own provider credentials (env "
+                   "quarantine), but the Claude CLI's own login token is not scrubbed from them. Install the "
+                   f"packages (`{claude_adapter.SCRUB_INSTALL_HINT}`) and restart sonata to enable the scrub.")]
 
 
 def _seat_identity(seat: dict, roster: list[dict]) -> dict:
