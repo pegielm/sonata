@@ -151,8 +151,10 @@ def test_wrapup_band_admits_only_validator_and_reporter(pentest):
     assert err and "wrap-up" in err and "record your results" in err
     assert B.admission_error(pentest, "validator") is None
     assert B.admission_error(pentest, "reporter") is None
-    B.REG.observe(sid, 1000, 10)  # exhausted → nothing
+    B.REG.observe(sid, 1000, 10)  # exhausted → nothing but the FIRST reporter (it runs on its reserve)
     assert "EXHAUSTED" in (B.admission_error(pentest, "validator") or "")
+    assert B.admission_error(pentest, "reporter") is None
+    _agent(pid, "running", role="reporter")  # once a reporter exists, no second one
     assert "EXHAUSTED" in (B.admission_error(pentest, "reporter") or "")
 
 
