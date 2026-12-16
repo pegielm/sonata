@@ -102,6 +102,8 @@ class EngageConfig:
     timeout_minutes: float | None = None
     token_budget: int | None = None        # whole-pentest billable-equivalent token cap (budget.py `token_budget`)
     agent_token_budget: int | None = None  # per-agent billable-equivalent token cap (budget.py)
+    # The last reserve_pct % of a budget is kept for validators + the reporter (budget.reserve_pct; None = default)
+    reserve_pct: float | None = None
     # Orchestrator mode (orchestrator.py): the overseer drives the engagement (queue + proposals). Off = the
     # unchanged pipeline. The decision timeout / token budget are optional tuning knobs.
     orchestrator_mode: bool = False
@@ -127,7 +129,7 @@ class EngageConfig:
 
 @dataclass
 class EngageResult:
-    reason: str                      # completed | timeout | interrupted | error | rate_limited
+    reason: str                      # completed | timeout | interrupted | error | rate_limited | budget_exhausted
     exit_code: int
     pentest_id: str
     out_dir: str
@@ -328,6 +330,7 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         "sandbox_network": cfg.sandbox_network, "sandbox_strict": bool(cfg.sandbox_strict),
         "sandbox_full_control": bool(cfg.sandbox_full_control),
         "token_budget": cfg.token_budget, "agent_token_budget": cfg.agent_token_budget,
+        **({"reserve_pct": cfg.reserve_pct} if cfg.reserve_pct is not None else {}),
         "orchestrator_mode": bool(cfg.orchestrator_mode),
         "orchestrator_decision_timeout_s": cfg.orchestrator_decision_timeout_s,
         "orchestrator_token_budget": cfg.orchestrator_token_budget,
@@ -590,6 +593,15 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     used = sum(int(u.get("in_tokens") or 0) + int(u.get("out_tokens") or 0) for u in usage.values())
     # Agents still blocked by the provider's rate limit (backing off, given up because the reset is past the
     # deadline / max wait, or dead on it): the run did NOT complete — never report it as "completed".
+    # The pentest budget ran out: never "completed" (it exited 0 with the reporter never run and findings
+    # unvalidated) — its own reason + exit code, and summary.json says what was left undone.
+    from . import budget as _budget_mod
+
+    budget_exhausted = _budget_mod.REG.pentest_state(pid) == "exhausted"
+    if budget_exhausted and reason in ("completed", "timeout"):
+        reason = "budget_exhausted"
+        log(f"budget exhausted ({_budget_mod.REG.pentest_reason(pid) or 'tokens'}) - the run did not finish its "
+            "pipeline; see summary.json budget / findings.unvalidated")
     rl_blocked = _ratelimit.blocked(pid)
     if reason in ("completed", "timeout") and rl_blocked:
         reason = "rate_limited"
@@ -617,6 +629,14 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         log(f"warning: {len(refused)} agent(s) ended on a model safety refusal - see summary.json model_refusals")
     _refusal.forget_pentest(pid)
     summary["findings"]["unvalidated"] = len(_safe_list(lambda: _vc.unvalidated(pentest)))
+    reporter_ran = _budget_mod._reporter_launched(pid)
+    summary["budget"].update({
+        "state": _budget_mod.REG.pentest_state(pid), "exhausted": budget_exhausted,
+        "exhausted_by": _budget_mod.REG.pentest_reason(pid) if budget_exhausted else None,
+        "reserve_pct": _budget_mod.reserve_pct(pentest), "reporter_ran": reporter_ran})
+    if findings and not reporter_ran:
+        summary.setdefault("warnings", []).append("no reporter ran - report.md is an auto-generated digest")
+        log("warning: no reporter ran - report.md is an auto-generated findings digest")
     _write_outputs(out_dir, base, findings, data_rows, summary, mode=cfg.mode, scope_text=pentest.get("scope"),
                    mask=cfg.mask_outputs, mask_transcript=cfg.mask_transcript)
 
@@ -831,11 +851,16 @@ def _resolve_out_dir(cfg: EngageConfig) -> Path:
     return Path.cwd() / f"sonata-run-{stamp}"
 
 
+EXIT_BUDGET_EXHAUSTED = 6
+
+
 def _exit_code(reason: str, findings: list[dict], fail_on: str | None) -> int:
     if reason == "error":
         return 4
     if reason == "rate_limited":
         return 5
+    if reason == "budget_exhausted":
+        return EXIT_BUDGET_EXHAUSTED
     if reason == "timeout":
         return 3
     # completed / interrupted → check the severity threshold
@@ -911,6 +936,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="seconds a spawn proposal waits before auto-proceeding (0 = never; default 180)")
     ap.add_argument("--orchestrator-token-budget", dest="orchestrator_token_budget", type=int,
                     help="separate token budget for the orchestrator seat (so coordination can't starve workers)")
+    ap.add_argument("--reserve-pct", dest="reserve_pct", type=float,
+                    help="percent of the token/time budget kept for validators + the reporter (default 15): past "
+                         "(100-N)%% no new research agents start")
     ap.add_argument("--agent-token-budget", dest="agent_token_budget", type=int,
                     help="per-agent token cap (billable-equivalent, as --token-budget); an agent over it is told "
                          "to wrap up, then interrupted")
@@ -980,6 +1008,7 @@ def config_from_args(args: argparse.Namespace) -> EngageConfig:
         autonomy=autonomy, instructions=_read_scope(getattr(args, "instructions", None)),
         max_agents=args.max_agents, timeout_minutes=args.timeout_minutes, out=args.out,
         token_budget=args.token_budget, agent_token_budget=args.agent_token_budget,
+        reserve_pct=getattr(args, "reserve_pct", None),
         orchestrator_mode=getattr(args, "orchestrator_mode", False),
         orchestrator_decision_timeout_s=getattr(args, "orchestrator_decision_timeout_s", None),
         orchestrator_token_budget=getattr(args, "orchestrator_token_budget", None),

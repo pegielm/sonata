@@ -273,6 +273,41 @@ class Limits:
         return any(x is not None for x in (self.token_budget, self.agent_token_budget, self.time_budget_min))
 
 
+# ---- the RESERVE for validation + the final report -------------------------------------------------------------
+# `reserve_pct` (pentest field, default DEFAULT_RESERVE_PCT): the last slice of the token / time budget is kept for
+# finishing work — once spend reaches (100 - reserve_pct)% the pentest is in its wrap-up band: no new research
+# spawns, only validators (critical/high findings, validation_coverage) and the reporter. A budget run used to end
+# "completed" with the reporter never run; now the pentest's REPORTER also gets a small reserve PAST exhaustion
+# (`reporter_reserve_tokens`, default max(5% of token_budget, REPORTER_RESERVE_MIN)) so the final report is
+# written once: the first reporter is still admitted when the budget is exhausted, and a running reporter is not
+# stopped by the pentest-wide exhaustion until it has used its reserve.
+DEFAULT_RESERVE_PCT = round((1 - WRAP_AT) * 100)
+REPORTER_RESERVE_FRACTION = 0.05
+REPORTER_RESERVE_MIN = 40_000
+
+
+def reserve_pct(pentest: dict | None) -> float:
+    v = _pos_num((pentest or {}).get("reserve_pct"), float)
+    return min(50.0, max(1.0, v)) if v is not None else float(DEFAULT_RESERVE_PCT)
+
+
+def wrap_at(pentest: dict | None) -> float:
+    """The wrap-up threshold (fraction of a budget) for this pentest: 1 - reserve_pct/100."""
+    return 1.0 - reserve_pct(pentest) / 100.0
+
+
+def reporter_reserve_tokens(pentest: dict | None) -> int:
+    """Tokens the reporter may still spend after the pentest budget is exhausted (0 disables)."""
+    p = pentest or {}
+    if "reporter_reserve_tokens" in p and p.get("reporter_reserve_tokens") is not None:
+        try:
+            return max(0, int(p["reporter_reserve_tokens"]))
+        except (TypeError, ValueError):
+            pass
+    tb = limits(p).token_budget
+    return max(int((tb or 0) * REPORTER_RESERVE_FRACTION), REPORTER_RESERVE_MIN)
+
+
 def limits(pentest: dict | None) -> Limits:
     p = pentest or {}
     return Limits(
@@ -521,12 +556,13 @@ class Registry:
         return P["active_s"] + open_s
 
     def _state_parts(self, pid: str, now: float | None = None) -> tuple[str, str, str]:
-        lim = limits(_pentests().get(pid))
-        tok = budget_state(self.pentest_used(pid), lim.token_budget)
+        p = _pentests().get(pid)
+        lim, w = limits(p), wrap_at(p)
+        tok = budget_state(self.pentest_used(pid), lim.token_budget, wrap_at=w)
         tim = "ok"
         act = self.active_seconds(pid, now)
         if lim.time_budget_min is not None and act is not None:
-            tim = budget_state(act / 60.0, lim.time_budget_min)
+            tim = budget_state(act / 60.0, lim.time_budget_min, wrap_at=w)
         return worst(tok, tim), tok, tim
 
     def pentest_state(self, pid: str | None, now: float | None = None) -> str:
@@ -549,7 +585,17 @@ class Registry:
         s = self.sessions.get(sid)
         if s is None or not metered(s):  # assistants are not budget-limited
             return "ok"
-        return worst(budget_state(self.used(s), self.agent_cap(s)), self.pentest_state(s["pid"]))
+        p = _pentests().get(s["pid"])
+        own = budget_state(self.used(s), self.agent_cap(s), wrap_at=wrap_at(p))
+        pst = self.pentest_state(s["pid"])
+        if pst == "exhausted" and s.get("role") == "reporter":
+            # the reporter's reserve past exhaustion (see reporter_reserve_tokens): it writes the final report
+            if s.get("reserve_base") is None:
+                s["reserve_base"] = self.used(s)
+            res = reporter_reserve_tokens(p)
+            rst = budget_state(self.used(s) - s["reserve_base"], res) if res > 0 else "exhausted"
+            return worst(own, "wrap-up" if rst == "ok" else rst)
+        return worst(own, pst)
 
     def agent_cap(self, s: dict) -> int | None:
         """The per-agent cap that applies NOW: the pentest's current `agent_token_budget`. Read live rather
@@ -717,6 +763,9 @@ class Registry:
                 if new == "wrap-up" and not s["wrap_sent"] and s["status"] in RUNNING_STATES:
                     s["wrap_sent"] = True
                     acts.append(("send", s["sid"], WRAPUP_TEXT))
+                elif new == "exhausted" and s.get("role") == "reporter" and reporter_reserve_tokens(
+                        _pentests().get(pid)) > 0:
+                    s["reserve_base"] = self.used(s)  # keeps running on its reserve (final report)
                 elif new == "exhausted" and not s["exhaust_noted"] and s["status"] in RUNNING_STATES:
                     s["exhaust_noted"] = True
                     acts.append(("interrupt", s["sid"], "pentest budget exhausted — this agent's turn was stopped."))
@@ -1178,7 +1227,7 @@ def admission_error(pentest: dict, role: str | None) -> str | None:
       4. the active cap: active_agent_count >= max_agents → refuse, EXCEPT the pentest's FIRST reporter, which is
          always admitted once (rules 1-2 still apply) so a report can be written."""
     pid = pentest.get("id")
-    blocked = spawn_block_reason(pentest)
+    blocked = spawn_block_reason(pentest, role)
     if blocked:
         return blocked
     ceiling = total_launch_cap(pentest)
@@ -1188,9 +1237,9 @@ def admission_error(pentest: dict, role: str | None) -> str | None:
                 "validate_finding as your role allows) and summarise what remains.")
     first_reporter = role == "reporter" and not _reporter_launched(pid)
     if pid and limits(pentest).any_budget and REG.pentest_state(pid) == "wrap-up" and role not in WRAPUP_ADMIT_ROLES:
-        return (f"Pentest budget is at >= {int(WRAP_AT * 100)}% (wrap-up band): only validator / reporter agents "
-                "may start now, to finish existing work. Do NOT spawn or retry — record your results with the "
-                "pipeline tools and summarise.")
+        return (f"Pentest budget is at >= {round(wrap_at(pentest) * 100)}% (wrap-up band): only validator / reporter "
+                "agents may start now, to finish existing work. Do NOT spawn or retry — record your results with "
+                "the pipeline tools and summarise.")
     cap = max_agents(pentest)
     if not first_reporter and active_agent_count(pid) >= cap:
         return (f"Active-agent limit ({cap}) reached for this pentest — {cap} agents are still working. Do NOT "
@@ -1208,9 +1257,17 @@ def in_wrapup_band(pentest: dict) -> bool:
     return REG.pentest_state(pid) == "wrap-up"
 
 
-def spawn_block_reason(pentest: dict) -> str | None:
+def final_reporter_allowed(pentest: dict, role: str | None) -> bool:
+    """With the budget EXHAUSTED, the pentest's FIRST reporter is still admitted (on its reserve) — once."""
     pid = pentest.get("id")
-    if pid and limits(pentest).any_budget and REG.pentest_state(pid) == "exhausted":
+    return (role == "reporter" and bool(pid) and not _reporter_launched(pid)
+            and reporter_reserve_tokens(pentest) > 0)
+
+
+def spawn_block_reason(pentest: dict, role: str | None = None) -> str | None:
+    pid = pentest.get("id")
+    if pid and limits(pentest).any_budget and REG.pentest_state(pid) == "exhausted" and \
+            not final_reporter_allowed(pentest, role):
         return ("The pentest budget is EXHAUSTED — do NOT spawn or retry. Record your results and summarise; the "
                 "operator decides whether to raise the budget.")
     return None
@@ -1264,7 +1321,7 @@ async def admit_spawn(pentest: dict, parent_id: str | None, role: str, name: str
     """Spawn admission. Unpaced pentest → launch now (today's behaviour, fresh session id). Paced → start now if a
     slot is free and the spawn gap has passed, else QUEUE (FIFO) and return the reserved id at once."""
     pid = pentest.get("id") or ""
-    blocked = spawn_block_reason(pentest)
+    blocked = spawn_block_reason(pentest, role)
     if blocked:
         return {"error": blocked}
     if not limits(pentest).paced or not pid:
@@ -1299,7 +1356,9 @@ async def _drain(pid: str) -> None:
     while P["queue"]:
         wake.clear()  # before the check, so a release that lands during it still wakes the nap
         pentest = _pentests().get(pid) or {"id": pid}
-        if pentest.get("spawn_paused") or REG.pentest_state(pid) == "exhausted":
+        head_role = (REG.sessions.get(P["queue"][0][0]) or {}).get("role")
+        final_rep = REG.pentest_state(pid) == "exhausted" and final_reporter_allowed(pentest, head_role)
+        if (pentest.get("spawn_paused") or REG.pentest_state(pid) == "exhausted") and not final_rep:
             await _nap(1.0)  # held, never dropped: the operator may un-pause / raise the budget
             continue
         wait = _can_start_now(pid, pentest)

@@ -80,6 +80,12 @@ class PentestBody(BaseModel):
     token_budget: int | None = Field(default=None, description="Total in+out token budget for the run.")
     agent_token_budget: int | None = Field(default=None, description="Per-agent token budget.")
     time_budget_min: float | None = Field(default=None, description="Wall-clock budget (minutes).")
+    reserve_pct: float | None = Field(default=None, description="Percent of the token/time budget kept for "
+                                      "validators + the reporter (default 15): past (100-N)% no new research "
+                                      "agents start.")
+    reporter_reserve_tokens: int | None = Field(default=None, description="Tokens the reporter may still spend "
+                                                "after the budget is exhausted, to write the final report "
+                                                "(default max(5% of token_budget, 40000); 0 disables).")
     autonomy: Literal["supervised", "assisted", "autonomous"] | None = Field(
         default="supervised", description="supervised (asks) | assisted | autonomous (self-answers).")
     standing_instructions: str | None = Field(default=None, description="Operator guidance used to answer "

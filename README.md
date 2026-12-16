@@ -1216,6 +1216,14 @@ settled (`findings.unvalidated` in `summary.json` counts what was left over beca
 - `4`: error, including blocking preflight errors without `--force`
 - `5`: rate limited: the run ended while agents were still stopped by the model provider's rate limit
   (see [Provider rate limits](#provider-rate-limits)); `summary.json` lists them under `rate_limited`
+- `6`: budget exhausted: the token or time budget ran out before the pipeline finished (`exit_reason`
+  `budget_exhausted`; `summary.json` `budget.exhausted_by`, `budget.reporter_ran` and
+  `findings.unvalidated` say what was left undone)
+
+The last `--reserve-pct` percent of a budget (default 15) is kept for finishing work: past that point no new
+research agents start, only validators for open critical/high findings and the reporter. When the budget is
+exhausted the reporter still gets a small reserve (`reporter_reserve_tokens`, default the larger of 5% of the
+token budget and 40,000) so the final report is written once.
 
 Provider connections are read from the same database as the server's. Configure them in the UI first, or
 point `PENTEST_DB` or `SONATA_DATA_DIR` at a prepared database.
