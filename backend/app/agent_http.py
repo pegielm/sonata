@@ -28,7 +28,9 @@ DESCRIPTION = (
     "Send ONE HTTP request to the target and get the status, key headers and body back. The exact "
     "request/response is saved as evidence and the result includes an `evidence_id` (ev-…) — pass it to "
     "validate_finding as `evidence_id` to back a web finding. Prefer this over raw curl for web proofs. "
-    "Non-GET methods and out-of-scope hosts are gated for operator approval. TLS certificates are NOT verified "
+    "Non-GET methods and out-of-scope hosts are gated for operator approval. To hold a login, pass the same "
+    "`session` name on the login request and every later one (cookies are kept in that jar, values hidden). "
+    "TLS certificates are NOT verified "
     "by default (pentest targets are commonly self-signed), so HTTPS to a self-signed host just works — set "
     "verify_tls=true only if you specifically need to test certificate validity."
 )
@@ -41,6 +43,11 @@ PARAMS: dict[str, Any] = {
     "follow_redirects": {"type": "boolean", "description": "follow 3xx redirects (default false)"},
     "verify_tls": {"type": "boolean", "description": "verify the server's TLS certificate (default FALSE — "
                    "pentest targets are usually self-signed; leave off unless you are testing cert validity)"},
+    "session": {"type": "string", "description": "optional cookie-jar name (e.g. \"alice\"): cookies the response "
+                "sets are stored in this jar and sent on later requests naming the same jar — use it to stay "
+                "logged in. Values are never shown to you; one jar per identity you test as."},
+    "share_session": {"type": "boolean", "description": "make the named jar shared by every agent of this "
+                      "pentest (default false: private to you)"},
 }
 REQUIRED = ["url"]
 BRIDGE_EXAMPLE = ('  http_request (recorded HTTP proof; returns an evidence_id) → {"tool":"http_request","args":'
@@ -138,10 +145,21 @@ async def run(args: dict, *, session_id: str, pentest_id: str | None, cwd: str,
         ep = _scope.endpoint_from_url(url)
         if ep is not None and ep.port is not None and (not sc.is_defined or not sc.evaluate(ep).ok):
             sc = sc.widen(ep.host, ep.port)
+    jar = None
+    jname = str(a.get("session") or "").strip()
+    if jname:
+        from . import cookie_jar as _cj
+
+        shared = a.get("share_session")
+        shared = shared if isinstance(shared, bool) else str(shared).strip().lower() in ("1", "true", "yes")
+        jar = _cj.jar_for(jname, session_id=session_id, pentest_id=pentest_id, shared=shared)
+        if jar is None:
+            return ("ERROR: invalid session name (letters, digits, . _ : - ; at most 64 chars) or too many cookie "
+                    "jars")
     async with _pacing.paced(pentest, url) as pace:  # the pentest's noise profile (no-op when off)
         res = await http_tool.http_request(method=method, url=url, headers=_headers(a.get("headers")), body=body,
                                            follow_redirects=follow, scope=sc, evidence_dir=evidence_dir(cwd),
-                                           verify_tls=verify_tls, transport=transport)
+                                           verify_tls=verify_tls, transport=transport, cookie_jar=jar)
         if pace.active:
             pace.observe(res.status, res.header("retry-after"))
     out = res.for_model()

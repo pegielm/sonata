@@ -262,6 +262,16 @@ def purge_pentest(pentest_id: str | None) -> list[str]:
             claude_adapter.forget_session(sid)
         except Exception:  # noqa: BLE001
             pass
+        try:  # http_request cookie jars (in memory) die with their sessions / pentest
+            from . import cookie_jar
+            cookie_jar.forget_session(sid)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from . import cookie_jar
+        cookie_jar.purge_pentest(str(pentest_id or ""))
+    except Exception:  # noqa: BLE001
+        pass
     drop_pending_for_pentest(pentest_id)
     return [s for s in sids if s]
 

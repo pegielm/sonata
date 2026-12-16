@@ -6,7 +6,7 @@ Every ``http_request`` / ``raw_http_request`` an agent makes is stored under
 
   GET  /api/pentests/{pid}/traffic                 → {items: [summary…], total}  newest first
   GET  /api/pentests/{pid}/traffic/{eid}           → summary + request/response text + integrity check
-  POST /api/pentests/{pid}/traffic/{eid}/replay    body {confirm?, headers?}
+  POST /api/pentests/{pid}/traffic/{eid}/replay    body {confirm?, headers?, use_cookie_jar?, cookie_jar_session?}
        → re-sends a recorded ``http_request`` exchange as the operator and records it as NEW evidence
          (``replay_of`` points at the original), with a short comparison against the original.
 
@@ -49,6 +49,11 @@ class ReplayBody(BaseModel):
     confirm: bool = Field(default=False, description="Required to replay a state-changing method.")
     headers: dict[str, str] | None = Field(default=None, description="Header overrides (e.g. a fresh "
                                            "Authorization value; redacted values are not re-sent otherwise).")
+    use_cookie_jar: str | None = Field(default=None, description="Opt in: send the cookies of this http_request "
+                                       "cookie jar (by name). Off by default — a replay never uses a jar unless "
+                                       "the operator asks.")
+    cookie_jar_session: str | None = Field(default=None, description="The agent session that owns the jar "
+                                           "(omit for a pentest-shared jar).")
 
 
 def _pentest(pid: str) -> dict:
@@ -255,10 +260,21 @@ async def replay_exchange(pid: str, eid: str, body: ReplayBody | None = None) ->
         headers[name] = value
     headers.update(overrides)
     sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope"))
+    jar = None
+    if (b.use_cookie_jar or "").strip():
+        from . import cookie_jar as _cj
+        from .state import AGENT_META
+
+        sid = (b.cookie_jar_session or "").strip() or None
+        if sid and (AGENT_META.get(sid) or {}).get("pentest_id") != pid:
+            raise HTTPException(status_code=404, detail="no such agent session in this pentest")
+        jar = _cj.existing(b.use_cookie_jar.strip(), session_id=sid, pentest_id=pid)
+        if jar is None:
+            raise HTTPException(status_code=404, detail="no such cookie jar")
     async with _pacing.paced(pentest, url) as pace:
         res = await http_tool.http_request(method=method, url=url, headers=headers, body=req_body or None,
                                            follow_redirects=False, scope=sc, evidence_dir=str(d),
-                                           verify_tls=False, transport=_transport)
+                                           verify_tls=False, transport=_transport, cookie_jar=jar)
         if pace.active:
             pace.observe(res.status, res.header("retry-after"))
     new_meta: dict | None = None
