@@ -94,18 +94,11 @@ def claude_tools(*, session_id: str, pentest_id: str | None, role_def: Any, cwd:
     """[(sdk_tool, allowed_name)] for build_options — the caller appends them to its tool list + allow-list."""
     from claude_agent_sdk import tool
 
-    from .permissions import broker
-
     out: list[tuple[Any, str]] = []
 
     async def _approve(reason: str, inp: dict) -> dict:
-        request_id, fut = broker.create(session_id)
-        await publish({"kind": "permission_request", "session_id": session_id, "request_id": request_id,
-                       "tool": "browser", "input": inp, "reason": reason})
-        await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
-        decision = await fut
-        await publish({"kind": "status", "session_id": session_id, "state": "running"})
-        return decision
+        from . import live_agents  # lazy: the shared, registered permission path
+        return await live_agents.request_permission(publish, session_id, pentest_id, "browser", inp, reason)
 
     if browser_granted(role_def):
         @tool("browser", browser_tool.DESCRIPTION,

@@ -634,6 +634,17 @@ def _scrub_env() -> dict[str, str]:
     return {}
 
 
+def permission_approver(publish: Publish, session_id: str, pentest_id: str | None,
+                        tool: str) -> Callable[[str, dict], Awaitable[dict]]:
+    """The `approve(reason, input)` callback of an in-process tool that pauses for the operator (http_request,
+    raw_http_request): the SHARED permission path (live_agents.request_permission) — autonomy pre-decision, then a
+    REGISTERED pending request the live-sessions API lists (it used to publish an unregistered event only)."""
+    async def approve(reason: str, inp: dict) -> dict:
+        from . import live_agents  # lazy: live_agents imports this module
+        return await live_agents.request_permission(publish, session_id, pentest_id, tool, inp, reason)
+    return approve
+
+
 def build_options(
     session_id: str,
     publish: Publish,
@@ -1113,14 +1124,8 @@ def build_options(
     # ---- http_request: evidence-recording HTTP (app.agent_http), same approval gate as shell ----
     from . import agent_http as _ah  # lazy: agent_http imports this module
 
-    async def _approve_http(reason: str, inp: dict) -> dict:
-        request_id, fut = broker.create(session_id)
-        await publish({"kind": "permission_request", "session_id": session_id, "request_id": request_id,
-                       "tool": "http_request", "input": inp, "reason": reason})
-        await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
-        decision = await fut
-        await publish({"kind": "status", "session_id": session_id, "state": "running"})
-        return decision
+    # the shared path: autonomy pre-decision + PENDING_REQUESTS registration (listed by the live API)
+    _approve_http = permission_approver(publish, session_id, pentest_id, "http_request")
 
     @tool("http_request", _ah.DESCRIPTION, {"type": "object", "properties": _ah.PARAMS, "required": _ah.REQUIRED})
     async def http_request_tool(args: dict[str, Any]) -> dict[str, Any]:
@@ -1133,14 +1138,7 @@ def build_options(
     # ---- raw_http_request: low-level socket bytes (app.agent_raw_http) for smuggling / cache poisoning ----
     from . import agent_raw_http as _arh  # lazy: imports claude_adapter helpers
 
-    async def _approve_raw(reason: str, inp: dict) -> dict:
-        request_id, fut = broker.create(session_id)
-        await publish({"kind": "permission_request", "session_id": session_id, "request_id": request_id,
-                       "tool": "raw_http_request", "input": inp, "reason": reason})
-        await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
-        decision = await fut
-        await publish({"kind": "status", "session_id": session_id, "state": "running"})
-        return decision
+    _approve_raw = permission_approver(publish, session_id, pentest_id, "raw_http_request")
 
     @tool("raw_http_request", _arh.DESCRIPTION,
           {"type": "object", "properties": _arh.PARAMS, "required": _arh.REQUIRED})

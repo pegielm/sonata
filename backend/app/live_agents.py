@@ -88,6 +88,34 @@ def auto_decide_permission(session_id: str, pentest_id: str | None, tool: str, i
     return autonomy.predecide_permission(session_id, pentest_id, tool, inp, reason)
 
 
+async def request_permission(publish: Publish, session_id: str, pentest_id: str | None, tool: str, inp: dict,
+                             reason: str, shell: str | None = None) -> dict:
+    """THE permission path for a tool that pauses for the operator (http_request, raw_http_request, the browser —
+    the in-process MCP tools): consult the autonomy policy first (auto-approve → a lightweight `auto_approved`
+    note, no prompt), otherwise REGISTER the request in PENDING_REQUESTS (so /api/sessions/live lists it and a
+    reloaded UI shows it), publish the contract fields (id, rule_id, created_at, pentest_id …) and wait. Same
+    flow as the shell gate and the own-loop `_approval`. Returns the broker decision ({allow, message})."""
+    from .permissions import broker
+
+    request_id, fut = broker.create(session_id)
+    auto = auto_decide_permission(session_id, pentest_id, tool, inp, reason)
+    if auto is not None:
+        broker.resolve(request_id, {"allow": True, "message": None})
+        await emit_auto_approved(publish, session_id, pentest_id, tool, auto.get("rule"), reason)
+        return await fut
+    fields = permission_request_fields(request_id, tool, inp, reason, shell)
+    register_pending(request_id, {**fields, "session_id": session_id, "pentest_id": pentest_id})
+    await publish({"kind": "permission_request", "session_id": session_id, "pentest_id": pentest_id, **fields})
+    await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
+    try:
+        decision = await fut
+    finally:
+        resolve_pending(request_id)
+        await publish({"kind": "permission_resolved", "session_id": session_id, "request_id": request_id})
+    await publish({"kind": "status", "session_id": session_id, "state": "running"})
+    return decision
+
+
 async def emit_auto_approved(publish: Publish, session_id: str, pentest_id: str | None, tool: str,
                              rule: str | None, reason: str | None) -> None:
     """Emit the lightweight `auto_approved` note instead of a permission_request, coalesced to ~1/s/session."""
