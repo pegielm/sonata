@@ -4,6 +4,7 @@ import { AGENT_ROLES } from "../roles";
 import { keyFor, runtimeAndProvider, modelsForKey } from "../models";
 import { Icon } from "./icons";
 import { Button, ModalHeader } from "./ui/Primitives";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 export interface AgentConfigValues {
   id?: string;
@@ -33,6 +34,7 @@ export function AgentConfigModal({
   onSave: (v: AgentConfigValues) => void | Promise<void>;
   onClose: () => void;
 }) {
+  const overlayRef = useEscapeClose(onClose);
   const { roles, runtimes, blueprints, mcpServers } = useConfig();
   const enabledMcp = mcpServers.filter((m) => m.enabled);
 
@@ -101,7 +103,7 @@ export function AgentConfigModal({
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <ModalHeader title={title} onClose={onClose} />
 

@@ -49,6 +49,7 @@ import {
   NOTIFY_EVENTS, NOTIFY_FORMATS, NOTIFY_SEVERITIES, delayError, missingUrl, notifyFormFrom, notifyPatch,
   webhookUrlError, type NotifyForm,
 } from "../notifySettings";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 // ---- provider add-form metadata (moved verbatim from the old SettingsPanel) ----
 type KindMeta = {
@@ -102,9 +103,10 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
+  const overlayRef = useEscapeClose(onClose);
   const [tab, setTab] = useState<TabId>("connections");
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div
         className="modal settings-modal"
         role="dialog"

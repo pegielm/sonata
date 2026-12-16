@@ -139,6 +139,14 @@ def test_the_shells_own_sudo_is_not_a_payload():
     assert cp.http_client_payloads("http POST http://h/ sig=x X-Y:z") == ["http://h/", "sig=x"]
 
 
+def test_permission_request_says_whether_always_allow_is_possible():
+    from app.live_agents import permission_request_fields as prf
+    assert prf("r", "Bash", {}, "dumps the environment (env) [rule:cred-env-dump]")["allowlistable"] is True
+    assert prf("r", "Bash", {}, "follows redirects [rule:net-follow-redirect]")["allowlistable"] is False
+    assert prf("r", "http_request", {}, cp.payload_escalation_reasons(EVASIVE[0])[0])["allowlistable"] is False
+    assert prf("r", "Bash", {}, "no rule id here")["allowlistable"] is False
+
+
 def test_session_auto_approve_does_not_cover_it():
     assert host_protected_reason(cp.payload_escalation_reasons(EVASIVE[0])[0])
     assert not host_protected_reason("a state-changing HTTP request (POST)")

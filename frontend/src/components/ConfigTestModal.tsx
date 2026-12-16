@@ -5,6 +5,7 @@ import { testProvider, testMcpServer } from "../ws";
 import { keyFor, runtimeAndProvider, modelsForKey, providerLabel, shortModel } from "../models";
 import { Icon } from "./icons";
 import { Button, ModalHeader } from "./ui/Primitives";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 // "Test configuration": before launching, verify every seat's connection + model is real and that
 // every attached MCP server is reachable. Reuses the same probes as Settings (testProvider / testMcpServer)
@@ -23,6 +24,7 @@ function providerForKey(key: string, providers: Provider[], runtimes: ReturnType
 }
 
 export function ConfigTestModal({ pentest, onClose }: { pentest: Pentest; onClose: () => void }) {
+  const overlayRef = useEscapeClose(onClose);
   const { providers, runtimes, mcpServers } = useConfig();
   const roster: PentestAgent[] = pentest.agents ?? [];
   const [busy, setBusy] = useState(false);
@@ -91,7 +93,7 @@ export function ConfigTestModal({ pentest, onClose }: { pentest: Pentest; onClos
     mcps.some((m) => m.state === "fail");
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div
         className="modal cfgtest-modal"
         role="dialog"

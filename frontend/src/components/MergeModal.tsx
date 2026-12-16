@@ -3,6 +3,7 @@ import type { Session } from "../types";
 import { store, useConfig } from "../store";
 import { mergeSessions } from "../ws";
 import { Icon } from "./icons";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 /** Merge several live own-loop (OpenAI-runtime) sessions into a NEW agent: each source is summarized and the
  * summaries seed a fresh agent with a target role (e.g. validator A + B → a reporter). Claude/Copilot
@@ -16,6 +17,7 @@ export function MergeModal({
   pentestId: string;
   onClose: () => void;
 }) {
+  const overlayRef = useEscapeClose(onClose);
   const { roles } = useConfig();
   const candidates = sessions.filter(
     (s) => s.runtime === "openai" && s.live && !s.closed && (s.kind ?? "agent") !== "overseer",
@@ -54,7 +56,7 @@ export function MergeModal({
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span>Merge sessions into a new agent</span>

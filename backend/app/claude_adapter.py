@@ -500,6 +500,7 @@ def max_turns_note(msg: Any) -> str | None:
 # NB: this list goes stale silently (a plan/login-only setup has no API key, so the live fetch above never
 # runs and every operator sees exactly these strings). Refresh it when a new model ships.
 CLAUDE_MODELS_FALLBACK = [
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
     "claude-opus-5", "claude-sonnet-5",
     "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
 ]

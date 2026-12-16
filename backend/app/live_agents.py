@@ -65,10 +65,13 @@ def permission_request_fields(request_id: str, tool: str, inp: dict, reason: str
     try:
         from . import command_policy as _cp
         ids = _cp.rule_ids_of(reason or "")
+        never = _cp.NEVER_ALLOWLIST | _cp.HOST_PROTECTED
     except Exception:  # noqa: BLE001
-        ids = []
+        ids, never = [], frozenset()
     ev = {"id": request_id, "request_id": request_id, "rule_id": ids[0] if ids else None,
-          "rule": reason, "created_at": time.time(), "tool": tool, "input": inp, "reason": reason}
+          "rule": reason, "created_at": time.time(), "tool": tool, "input": inp, "reason": reason,
+          # the UI offers "Always allow this rule" only when the backend would accept it
+          "allowlistable": bool(ids) and not any(i in never for i in ids)}
     if shell:
         ev["shell"] = shell
     return ev
@@ -576,6 +579,11 @@ class LiveAgent:
                                 self._turn_end_reason, self._turn_end_detail = "turn_cap", sub
                             elif turn_err is not None:  # rate_limit / overloaded / model_error with the CLI's text
                                 self._turn_end_reason, self._turn_end_detail = turn_err
+                            elif (getattr(msg, "is_error", False) or sub.startswith("error")) \
+                                    and _budget_stopped(self.session_id):
+                                # the budget interrupted the turn (error_during_execution): an expected end
+                                self._turn_end_reason, self._turn_end_detail = \
+                                    "budget", "stopped by the token / time budget"
                             elif getattr(msg, "is_error", False) or sub.startswith("error"):
                                 self._turn_end_reason, self._turn_end_detail = "error", sub or "turn error"
                         if isinstance(msg, ResultMessage) and getattr(msg, "usage", None):
@@ -605,18 +613,18 @@ class LiveAgent:
                             tef["retry_at"] = retry_at  # read by the rate-limit back-off (ratelimit.py)
                         await self.publish({"kind": "status", "session_id": self.session_id,
                                             "state": "idle", **tef})
+                    if self._turn_end_reason == "budget":
+                        # stays idle and resumable (raising the budget lets it continue); if the session ends
+                        # here it ended on the budget, not on an error
+                        self._end_reason, self._end_detail = "budget", self._turn_end_detail
                     if self._turn_end_reason == "model_refusal":
                         # The provider's safety system refused this conversation: re-asking it (queued feeds,
                         # the conclude fallback, a nudge) is refused again. End the session here (refusal.py).
                         self._end_reason, self._end_detail = "model_refusal", self._turn_end_detail
                         break
         except Exception as exc:
-            budget_stop = False
-            try:  # the budget interrupted this agent: its CLI exiting non-zero is the expected end, not an error
-                from . import budget as _budget
-                budget_stop = _budget.REG.agent_state(self.session_id) == "exhausted"
-            except Exception:  # noqa: BLE001
-                pass
+            # the budget interrupted this agent: its CLI exiting non-zero is the expected end, not an error
+            budget_stop = _budget_stopped(self.session_id)
             if budget_stop and not self._stop:
                 self._end_reason, self._end_detail = "budget", "stopped by the token / time budget"
             elif is_expected_exit_error(str(exc)) and not self._stop:
@@ -648,6 +656,15 @@ _EXPECTED_EXIT_UNTIL = 0.0
 def expect_cli_exit(window: float = EXPECTED_EXIT_WINDOW_S) -> None:
     global _EXPECTED_EXIT_UNTIL
     _EXPECTED_EXIT_UNTIL = max(_EXPECTED_EXIT_UNTIL, time.time() + window)
+
+
+def _budget_stopped(session_id: str) -> bool:
+    """The token / time budget (this agent's or the pentest's) has stopped this agent."""
+    try:
+        from . import budget as _budget
+        return _budget.REG.agent_state(session_id) == "exhausted"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def is_expected_exit_error(text: str) -> bool:

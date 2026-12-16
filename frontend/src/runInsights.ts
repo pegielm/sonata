@@ -26,7 +26,7 @@ const END_REASON: Record<string, { label: string; tone: Tone; help: string }> = 
   overloaded: { label: "Provider overloaded", tone: "warning", help: "The provider was overloaded; it can be retried." },
   model_error: { label: "Model error", tone: "danger", help: "The model call failed." },
   turn_cap: { label: "Step limit reached", tone: "warning", help: "The agent used all the steps of its turn." },
-  budget: { label: "Budget used up", tone: "danger", help: "A token or time budget stopped the agent." },
+  budget: { label: "Budget used up", tone: "warning", help: "A token or time budget stopped the agent. Raise the budget to let it continue." },
   give_up: { label: "Gave up", tone: "warning", help: "The agent concluded it could not make progress." },
   model_refusal: {
     label: "Refused by model safety",
@@ -238,6 +238,7 @@ export interface Approval {
   ruleId: string | null;
   rule: string | null;
   createdAt: number | null; // epoch seconds
+  allowlistable: boolean; // the backend accepts "always allow" for this rule (unknown → true)
   shell: string | null; // the shell the command would run in, when the request says
 }
 
@@ -250,6 +251,7 @@ export function approvalQueue(sessions: Session[], pentestId: string | null): Ap
       out.push({
         id: a.id, sessionId: s.id, agent: s.name, role: s.role ?? null, tool: a.tool || "tool", input: a.input ?? null,
         reason: a.reason ?? "", ruleId: a.rule_id ?? null, rule: a.rule ?? null, createdAt: a.created_at ?? null, shell: a.shell ?? null,
+        allowlistable: a.allowlistable !== false,
       });
     }
   }

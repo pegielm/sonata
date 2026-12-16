@@ -359,3 +359,17 @@ def test_purge_pentest_deletes_persisted_usage_doc():
     B.purge_pentest(pid)
     assert pid not in B.REG.pentests
     assert db.get("usage", pid) is None
+
+
+def test_budget_stopped_agent_is_not_an_error(monkeypatch):
+    # A budget-interrupted Claude turn ends with ResultMessage subtype error_during_execution: live_agents
+    # reports it as 'budget' (UI: "Budget used up"), not 'error', whenever the budget has stopped the agent.
+    from app import budget, live_agents
+    monkeypatch.setattr(budget.REG, "agent_state", lambda sid: "exhausted" if sid == "spent" else "ok")
+    assert live_agents._budget_stopped("spent") is True
+    assert live_agents._budget_stopped("fine") is False
+
+    def boom(_sid):
+        raise RuntimeError("registry unavailable")
+    monkeypatch.setattr(budget.REG, "agent_state", boom)
+    assert live_agents._budget_stopped("spent") is False

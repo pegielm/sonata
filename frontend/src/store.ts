@@ -1020,7 +1020,7 @@ export const store = {
             s.approvals = [...(s.approvals ?? []), {
               id: requestId, tool: ev.tool, input: ev.input ?? null, reason: ev.reason,
               rule_id: ev.rule_id ?? null, rule: ev.rule ?? null, created_at: ev.created_at ?? ev.ts ?? null,
-              shell: ev.shell ?? null,
+              shell: ev.shell ?? null, allowlistable: ev.allowlistable,
             }];
           }
           break;

@@ -51,6 +51,7 @@ export interface AgentEvent {
   full_len?: number | null;
   full_ref?: string | null;
   rule_id?: string | null; // "permission_request" / "auto_approved": the policy rule that fired
+  allowlistable?: boolean; // "permission_request": the backend would accept "always allow" for it
   rule?: string | null;
   created_at?: number | null;
   idle_s?: number | null; // "pipeline_idle"
@@ -295,6 +296,7 @@ export interface PendingApproval {
   input?: Record<string, unknown> | null;
   reason?: string;
   rule_id?: string | null; // the policy rule that asked for approval
+  allowlistable?: boolean; // false: never pre-approvable (destructive / host-protected / scope rules)
   rule?: string | null; // its human-readable description
   created_at?: number | null; // epoch seconds
   shell?: string | null; // the shell the command would run in
