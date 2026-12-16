@@ -10,7 +10,9 @@ so we reuse the EXACT code paths the REST/WS layer wraps, minus the HTTP shell. 
   3. force `auto_proceed` on (there is no operator to gate phase transitions),
   4. launch the first stage, then FOLLOW THE EVENT BUS — answering every human gate per the `--approve`
      policy — until the pipeline is quiescent (no running/waiting sessions for N seconds) or the timeout hits,
-  5. write report.md / findings.json / summary.json / transcript.jsonl to the output dir.
+  5. write report.md / findings.json / summary.json / transcript.jsonl to the output dir. Secrets are MASKED in
+     all four by default (raw loot values, scope-text credentials, flags outside CTF mode — the server export's
+     masker); `--no-mask` writes them raw, `--no-mask-transcript` copies the raw transcript.
 
 HUMAN GATES (no operator present) — ONE implementation shared with the server (autonomy.py `headless_policy`):
   * `never` (default) — DENY every permission request; answer ask_user with a fixed "proceed autonomously" line
@@ -115,6 +117,12 @@ class EngageConfig:
     # its subprocess): the shared admission rule (budget.admission_error) already ignores handed-off idle agents
     # for the `--max-agents` cap. See _RELEASE_KEEP.
     release_finished: bool = True
+    # Secret hygiene of the output files: raw loot values (credentials / secrets; flags too outside CTF mode),
+    # credentials written into the scope text and flag markers are masked in report.md / findings.json /
+    # summary.json — the same masker as the server export. `mask_transcript` also masks transcript.jsonl (on by
+    # default; off = the raw transcript, as the agents saw it).
+    mask_outputs: bool = True
+    mask_transcript: bool = True
 
 
 @dataclass
@@ -609,7 +617,8 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
         log(f"warning: {len(refused)} agent(s) ended on a model safety refusal - see summary.json model_refusals")
     _refusal.forget_pentest(pid)
     summary["findings"]["unvalidated"] = len(_safe_list(lambda: _vc.unvalidated(pentest)))
-    _write_outputs(out_dir, base, findings, data_rows, summary)
+    _write_outputs(out_dir, base, findings, data_rows, summary, mode=cfg.mode, scope_text=pentest.get("scope"),
+                   mask=cfg.mask_outputs, mask_transcript=cfg.mask_transcript)
 
     result = EngageResult(
         reason=reason, exit_code=_exit_code(reason, findings, cfg.fail_on),
@@ -733,17 +742,55 @@ def _build_report_md(cfg: EngageConfig, data_rows: list[dict], findings: list[di
     return "\n".join(lines)
 
 
+# A CTF-style flag marker (FLAG{…}, HTB{…}, SONATA-LAB{…}): loot in a pentest / bug-bounty report.
+_FLAG_MARKER = re.compile(r"(?<![A-Za-z0-9_$])[A-Z][A-Z0-9_-]{2,24}\{[^{}\s]{3,160}\}")
+
+
+def output_masker(base: str, *, mode: str = "pentest", scope_text: str | None = None,
+                  flags: list[str] | tuple[str, ...] = (), data_rows: list[dict] | None = None):
+    """The ``str -> str`` masker for headless outputs — the server export's masker (export.text_masker over the raw
+    loot) plus the scope-text credentials; outside CTF mode flags are loot too (loot kind 'flag', recorded flag
+    rows and any FLAG{…}-style marker)."""
+    from . import export as _x
+    from . import loot as _loot
+
+    try:
+        raw = _loot.list_loot(base, reveal=True) if base else []
+    except Exception:  # noqa: BLE001
+        raw = []
+    ctf = mode == "ctf"
+    extra = list(_x.scope_secret_values(scope_text))
+    if not ctf:
+        extra += [str(f) for f in flags or () if str(f or "").strip()]
+        for d in data_rows or []:
+            if d.get("kind") == "flag":
+                first = str(d.get("body") or "").strip().splitlines()[:1]
+                extra += first
+    kinds = frozenset({"credential", "secret"}) if ctf else _x._SECRET_KINDS
+    base_mask = _x.text_masker(raw, extra=extra, kinds=kinds)
+    if ctf:
+        return base_mask
+    return lambda text: _FLAG_MARKER.sub("[flag masked]", base_mask(text)) if isinstance(text, str) else text
+
+
 def _write_outputs(out_dir: Path, base: str, findings: list[dict], data_rows: list[dict],
-                   summary: dict[str, Any]) -> None:
+                   summary: dict[str, Any], *, mode: str | None = None, scope_text: str | None = None,
+                   mask: bool = True, mask_transcript: bool = True) -> None:
+    from . import export as _x
+
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_name = summary.get("name", "engagement")
+    mode = mode or str(summary.get("mode", "pentest"))
+    masker = output_masker(base, mode=mode, scope_text=scope_text, flags=summary.get("flags") or [],
+                           data_rows=data_rows) if mask else (lambda t: t)
+    summary = {**summary, "masking": {"outputs": bool(mask), "transcript": bool(mask and mask_transcript)}}
     # report.md
-    _cfg = EngageConfig(name=str(cfg_name), mode=str(summary.get("mode", "pentest")))
-    (out_dir / "report.md").write_text(_build_report_md(_cfg, data_rows, findings), encoding="utf-8")
+    _cfg = EngageConfig(name=str(cfg_name), mode=mode)
+    (out_dir / "report.md").write_text(masker(_build_report_md(_cfg, data_rows, findings)), encoding="utf-8")
     # findings.json
-    (out_dir / "findings.json").write_text(json.dumps(findings, indent=2), encoding="utf-8")
+    (out_dir / "findings.json").write_text(json.dumps(_x.mask_tree(findings, masker), indent=2), encoding="utf-8")
     # summary.json
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (out_dir / "summary.json").write_text(json.dumps(_x.mask_tree(summary, masker), indent=2), encoding="utf-8")
     # transcript.jsonl (copy if present, else an empty file so the artifact set is always complete)
     src = Path(base) / "transcript.jsonl"
     if summary.get("pentest_id"):  # transcripts live in the stable app-owned dir (legacy: <outputs>/)
@@ -751,12 +798,30 @@ def _write_outputs(out_dir: Path, base: str, findings: list[dict], data_rows: li
         src = Path(_tr.base_for(str(summary["pentest_id"]), base) or base) / "transcript.jsonl"
     dst = out_dir / "transcript.jsonl"
     try:
-        if src.is_file():
-            shutil.copyfile(src, dst)
+        if src.is_file() and mask and mask_transcript:
+            _mask_jsonl(src, dst, masker)
+        elif src.is_file():
+            shutil.copyfile(src, dst)  # --no-mask-transcript: the raw transcript, as the agents saw it
         else:
             dst.write_text("", encoding="utf-8")
     except Exception:
         dst.write_text("", encoding="utf-8")
+
+
+def _mask_jsonl(src: Path, dst: Path, masker) -> None:
+    """Copy a JSONL file line by line with every string value masked (unparseable lines: masked as text)."""
+    from . import export as _x
+
+    with open(src, "r", encoding="utf-8", errors="replace") as fin, open(dst, "w", encoding="utf-8") as fout:
+        for line in fin:
+            raw = line.rstrip("\n")
+            if not raw.strip():
+                fout.write(line)
+                continue
+            try:
+                fout.write(json.dumps(_x.mask_tree(json.loads(raw), masker), ensure_ascii=False) + "\n")
+            except ValueError:
+                fout.write(masker(raw) + "\n")
 
 
 def _resolve_out_dir(cfg: EngageConfig) -> Path:
@@ -876,6 +941,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--keep-finished", dest="keep_finished", action="store_true",
                     help="keep finished stages alive (by default a stage that handed off and went idle is stopped "
                          "so it stops counting toward --max-agents)")
+    ap.add_argument("--no-mask", dest="mask_outputs", action="store_false",
+                    help="write RAW loot values into report.md / findings.json / summary.json (default: masked like "
+                         "the server export - credentials, secrets, scope-text passwords; flags too outside CTF)")
+    ap.add_argument("--mask-transcript", dest="mask_transcript", action=argparse.BooleanOptionalAction,
+                    default=True, help="mask the same secrets in transcript.jsonl (default on; --no-mask-transcript "
+                                       "copies the raw transcript)")
     ap.add_argument("--quiescence", dest="quiescence_seconds", type=float, default=8.0,
                     help="seconds of no running/waiting sessions that count as 'done' (default 8)")
     return ap
@@ -922,6 +993,8 @@ def config_from_args(args: argparse.Namespace) -> EngageConfig:
         force=getattr(args, "force", False),
         quiescence_seconds=args.quiescence_seconds,
         release_finished=not getattr(args, "keep_finished", False),
+        mask_outputs=bool(getattr(args, "mask_outputs", True)),
+        mask_transcript=bool(getattr(args, "mask_transcript", True)),
     )
 
 

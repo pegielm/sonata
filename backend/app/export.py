@@ -28,6 +28,7 @@ import math
 import re
 from datetime import datetime, timezone
 from importlib import metadata
+from typing import Any
 from urllib.parse import quote
 
 TOOL_NAME = "sonata"
@@ -392,17 +393,25 @@ _FINDING_TEXT_FIELDS = ("title", "location", "detail", "impact", "reproduction",
                         "retest_notes", "citation")
 
 
-def _secret_patterns(loot: list[dict] | None) -> list[tuple[re.Pattern, dict]]:
-    """(pattern, loot row) for every maskable RAW loot value (redacted rows are skipped), longest first."""
+def _secret_patterns(loot: list[dict] | None, *, kinds: frozenset[str] = _SECRET_KINDS,
+                     extra: list[str] | tuple[str, ...] = ()) -> list[tuple[re.Pattern, dict]]:
+    """(pattern, loot row) for every maskable RAW loot value (redacted rows are skipped), longest first. ``extra``:
+    further secret strings (scope-text credentials, flag markers) masked as ``[secret masked]``."""
     out: list[tuple[str, dict]] = []
     for r in loot or []:
         v = _s(r.get("value")).strip()
         kind = _s(r.get("kind")).lower()
-        if not v or _REDACTED.search(v) or kind not in _SECRET_KINDS:
+        if not v or _REDACTED.search(v) or kind not in kinds:
             continue
         if len(v) < (4 if kind in ("flag", "secret") else _MIN_SECRET_LEN):
             continue
         out.append((v, r))
+    seen = {v for v, _r in out}
+    for v in extra or ():
+        v = _s(v).strip()
+        if len(v) >= 4 and v not in seen and not _REDACTED.search(v):
+            seen.add(v)
+            out.append((v, {"id": "secret"}))
     pats = []
     for v, r in sorted(out, key=lambda vr: -len(vr[0])):
         lead = r"(?<![A-Za-z0-9])" if v[0].isalnum() else ""
@@ -416,6 +425,55 @@ def _mask_with(text: str, pats: list[tuple[re.Pattern, dict]]) -> str:
         if text and rx.search(text):
             text = rx.sub(f"[loot:{_s(r.get('id')) or 'value'} masked]", text)
     return text
+
+
+# Credentials an operator wrote into the SCOPE text ("test accounts: alice / Pass-123", "password: x",
+# http://user:pw@host). Heuristic on purpose: a false positive only masks a harmless word in an export.
+_SCOPE_PAIR = re.compile(r"(?<![\w/.:-])([A-Za-z][\w.@+-]{0,63})\s+/\s+([^\s,;()\[\]]{6,128})")
+_SCOPE_KEYWORD = re.compile(r"(?i)\b(?:password|passwd|passphrase|pass|pwd|secret|api[ _-]?key|token)\b\s*(?:is|=|:)?\s*"
+                            r"[\"'`]?([^\s\"'`,;()]{4,128})")
+_SCOPE_COLON = re.compile(r"(?<![\w/.:@-])([A-Za-z][\w.-]{0,30}):([^\s:/@,;()]{6,128})(?=$|[\s,;)])")
+_SCOPE_URLCRED = re.compile(r"[a-z][a-z0-9+.-]*://[^\s:/@]{1,64}:([^\s@/]{4,128})@", re.I)
+
+
+def scope_secret_values(text: str | None) -> list[str]:
+    """Credential-looking values in operator scope / brief text (test-account passwords …)."""
+    t = _s(text)
+    out: list[str] = []
+    for m in _SCOPE_PAIR.finditer(t):
+        v = m.group(2).rstrip(".")
+        if re.search(r"[A-Za-z]", v) and re.search(r"[\d\W_]", v) and "://" not in v and \
+                not re.fullmatch(r"[\d.:-]+", v):
+            out.append(v)
+    out += [m.group(1).rstrip(".") for m in _SCOPE_KEYWORD.finditer(t)
+            if not re.fullmatch(r"(?i)(?:is|not|none|provided|given|required|n/a|for|the|of)", m.group(1))]
+    out += [m.group(1) for m in _SCOPE_URLCRED.finditer(t)]
+    out += [m.group(2) for m in _SCOPE_COLON.finditer(t)
+            if re.search(r"[A-Za-z]", m.group(2)) and re.search(r"\d", m.group(2))
+            and m.group(1).lower() not in ("http", "https", "ftp", "ssh", "port", "ports", "scope", "note")]
+    return list(dict.fromkeys(v for v in out if len(v) >= 4))
+
+
+def text_masker(loot: list[dict] | None, *, extra: list[str] | tuple[str, ...] = (),
+                kinds: frozenset[str] = _SECRET_KINDS):
+    """A ``str -> str`` that masks raw loot values (of ``kinds``) and ``extra`` secrets; identity when none."""
+    pats = _secret_patterns(loot, kinds=kinds, extra=extra)
+    if not pats:
+        return lambda text: text
+    return lambda text: _mask_with(text, pats) if isinstance(text, str) else text
+
+
+def mask_tree(obj: Any, masker) -> Any:
+    """A copy of a JSON-like structure with every string passed through ``masker`` (keys included)."""
+    if isinstance(obj, str):
+        return masker(obj)
+    if isinstance(obj, list):
+        return [mask_tree(x, masker) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(mask_tree(x, masker) for x in obj)
+    if isinstance(obj, dict):
+        return {(masker(k) if isinstance(k, str) else k): mask_tree(v, masker) for k, v in obj.items()}
+    return obj
 
 
 def mask_findings(findings: list[dict], loot: list[dict] | None) -> list[dict]:
