@@ -230,6 +230,128 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
     return None
 
 
+# ---- shell HTTP clients that FOLLOW REDIRECTS (P0: an in-scope URL that 302s to an out-of-scope host) ----------
+# The scope gate sees only the URL in the command; a client that follows redirects then talks to wherever the
+# target sends it (verified: `curl -L` ended on an out-of-scope decoy). With a DEFINED scope such a command is a
+# destination-dimension escalation (only auto_approve_out_of_scope / a human clears it) unless it pins redirects.
+FOLLOW_REDIRECT_RULE_ID = "net-follow-redirect"
+_FOLLOW_HINT = ("use the http_request tool (it scope-checks every redirect hop) or curl without -L "
+                "(or with --max-redirs 0)")
+_PY_FOLLOW = re.compile(r"\brequests\.(?:get|post|put|patch|delete|head|options|request|Session)\b|"
+                        r"\burllib(?:\.request|2)?\.(?:urlopen|Request|build_opener)\b|\bfrom\s+urllib(?:\.request)?\s+"
+                        r"import\b[^\n]*\burlopen\b|\burlopen\s*\(|\baiohttp\.|\bhttpx\.[^\n]*follow_redirects\s*=\s*True",
+                        re.I)
+_PY_PINNED = re.compile(r"allow_redirects\s*=\s*False|follow_redirects\s*=\s*False|max_redirects\s*=\s*0", re.I)
+_JS_FOLLOW = re.compile(r"\bfetch\s*\(|\baxios\b|\bgot\s*\(", re.I)
+_JS_PINNED = re.compile(r"redirect\s*:\s*['\"](?:manual|error)['\"]|maxRedirects\s*:\s*0|followRedirect\s*:\s*false",
+                        re.I)
+
+
+def _follows_redirects(cmd: str) -> str:
+    """The redirect-following client in a shell command ('curl -L', 'wget', …) or ''."""
+    from . import script_scan as _ss
+
+    hits: list[str] = []
+
+    def argv_hit(argv: list[str]) -> None:
+        eff = _cp._strip_wrappers(list(argv), _cp._Acc(), {"depth": 0, "platform": "linux"}) or []
+        if not eff:
+            return
+        prog, args = _cp._base(eff[0]), eff[1:]
+        low = [a.lower() for a in args]
+        if prog == "curl":
+            follow = any(a in ("--location", "--location-trusted") for a in low) or \
+                any(re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", a) for a in args)
+            pinned = any(a in ("--max-redirs=0",) for a in low) or any(
+                a == "--max-redirs" and k + 1 < len(low) and low[k + 1] == "0" for k, a in enumerate(low))
+            if follow and not pinned:
+                hits.append("curl -L")
+        elif prog == "wget":
+            pinned = "--max-redirect=0" in low or any(
+                a == "--max-redirect" and k + 1 < len(low) and low[k + 1] == "0" for k, a in enumerate(low))
+            if not pinned and not any(a in ("--version", "-v", "--help", "-h") for a in low):
+                hits.append("wget (follows redirects by default)")
+        elif prog in ("http", "https", "httpie", "xh") and any(a in ("--follow", "-f") or
+                                                                   re.fullmatch(r"-[a-zA-Z]*F[a-zA-Z]*", b)
+                                                                   for a, b in zip(low, args)):
+            hits.append(f"{prog} --follow")
+        elif prog in ("iwr", "irm", "invoke-webrequest", "invoke-restmethod"):
+            if not any(a.startswith("-maximumredirection") and (a.endswith(":0") or
+                       (k + 1 < len(low) and low[k + 1] == "0")) for k, a in enumerate(low)):
+                hits.append(f"{prog} (follows redirects by default)")
+        elif prog in _cp._INTERPRETERS or re.fullmatch(r"python\d(\.\d+)?", prog):
+            for k, a in enumerate(args):
+                if a in ("-c", "-e", "--eval") and k + 1 < len(args):
+                    code_hit(prog, args[k + 1])
+                    break
+
+    def code_hit(prog: str, code: str) -> None:
+        if prog.startswith("python") or prog in ("py",):
+            if _PY_FOLLOW.search(code) and not _PY_PINNED.search(code):
+                hits.append(f"{prog} requests/urllib (follow redirects by default)")
+        elif prog in ("node",):
+            if _JS_FOLLOW.search(code) and not _JS_PINNED.search(code):
+                hits.append("node fetch/axios (follow redirects by default)")
+
+    try:
+        sp = _ss.split_command(cmd) if "<<" in cmd else None
+        if sp is not None:
+            for job in sp.jobs:
+                if job.lang == "python":
+                    code_hit("python3", job.body)
+                elif job.lang == "js":
+                    code_hit("node", job.body)
+                elif job.lang == "shell":
+                    r = _follows_redirects(job.body)
+                    if r:
+                        hits.append(r)
+        texts = _ss.shell_texts(cmd)
+    except Exception:  # noqa: BLE001
+        texts = [cmd]
+    for text in texts:
+        try:
+            segs, subs = _cp._lex(text)
+        except Exception:  # noqa: BLE001
+            continue
+        for sub in subs:
+            r = _follows_redirects(sub)
+            if r:
+                hits.append(r)
+        for seg in segs:
+            try:
+                argv = _cp._split_argv(seg.text)
+            except Exception:  # noqa: BLE001
+                continue
+            eff = _cp._strip_wrappers(list(argv), _cp._Acc(), {"depth": 0, "platform": "linux"}) or []
+            if eff and _cp._base(eff[0]) in _cp._SHELLS:
+                for k, a in enumerate(eff[1:]):
+                    if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a) and k + 2 < len(eff):
+                        r = _follows_redirects(eff[k + 2])
+                        if r:
+                            hits.append(r)
+                        break
+                continue
+            argv_hit(argv)
+    return hits[0] if hits else ""
+
+
+def redirect_follow_reason(cmd: str, doc: dict | None) -> str | None:
+    """The gate clause for a shell HTTP client that may follow a redirect off-scope, when the engagement scope is
+    DEFINED (no scope: nothing to leave). Destination dimension — see autonomy.classify_permission."""
+    if not doc or not cmd:
+        return None
+    try:
+        if not _scope.parse_scope(doc.get("target_address"), doc.get("scope")).is_defined:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    hit = _follows_redirects(cmd)
+    if not hit:
+        return None
+    return (f"an HTTP client that follows redirects ({hit}) - a redirect can lead to an out-of-scope host the "
+            f"scope check never sees; {_FOLLOW_HINT} [rule:{FOLLOW_REDIRECT_RULE_ID}]")
+
+
 def local_copy_reason(cmd: str, doc: dict | None) -> str | None:
     """The gate clause for a shell command that starts a local copy of a web app (`python app.py`, `flask run`,
     …) in a pentest / bug-bounty engagement that HAS an in-scope target — validators kept proving findings on a
@@ -313,6 +435,9 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
 
             for action, why in _fg_sh.shell_verdicts(cmd, cwd=cwd, pentest=doc):
                 reasons.append((0 if action == "deny" else 3, why))
+        rf = redirect_follow_reason(cmd, doc)
+        if rf:
+            reasons.append((3, rf))
     elif tool_name in _WEB_TOOLS and isinstance(tool_input, dict):
         url = str(tool_input.get("url") or "").strip()
         method = str(tool_input.get("method") or "GET").strip().upper()

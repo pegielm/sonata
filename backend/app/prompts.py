@@ -483,6 +483,9 @@ def scaffold(pentest: dict, cwd: str, listing: str, runtime: str = "claude", wor
             "Interact ONLY with in-scope assets. Respect the program's stated rules (rate limits, permitted "
             "test types). Scan/test as actively as the rules ALLOW, but if an action would exceed them, touch "
             "an out-of-scope asset, or be destructive/disruptive, STOP and use ask_user first.\n"
+            "REDIRECTS can leave the scope: prefer the `http_request` tool (it scope-checks every redirect hop); "
+            "in a shell use curl WITHOUT -L (or with --max-redirs 0), wget --max-redirect=0, python requests with "
+            "allow_redirects=False — a redirect-following client needs operator approval.\n"
         )
     # The operator's free-text brief (the `product` field) — the challenge statement / what's being tested.
     # This is the single most important task context, so it goes in EVERY agent's preamble (it was being

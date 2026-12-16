@@ -378,6 +378,11 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
             chk = _scope.check(sc, scan.endpoints, allow=ca.SCOPE_TOOLING_ALLOW)  # type: ignore[arg-type]
             if chk.out_of_scope:
                 oos_r = ca.scope_escalation(scan.endpoints, pentest) or oos_r or "out-of-scope destination"
+        # A shell HTTP client that may FOLLOW A REDIRECT off-scope (curl -L / wget / requests …): the destination
+        # dimension — only auto_approve_out_of_scope (or a human) clears it, never a "safe" in-scope approval.
+        rf = ca.redirect_follow_reason(cmd, pentest)
+        if rf and not oos_r:
+            oos_r = rf
         # Shell file operands outside the workspace (the gate's file_guard.shell_verdicts clauses, host runs only):
         # re-read from the gate reason — the cwd that decides them is the adapter's, not the request's.
         fs = tuple(c for c in reason.split("; ") if "[rule:fs-outside-workspace]" in c)
@@ -390,6 +395,9 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         if lc:  # a local copy of the target: never auto-approved as a clean command (the human / a denial decides)
             return _with_scope(pv("review", "starts a local copy of the target application", "local-target-copy",
                                   (lc,)), oos_r)
+        if oos_r == rf and rf:
+            return pv("risky", "may follow a redirect to an out-of-scope host", "follow-redirect", (rf,),
+                      out_of_scope=True, action_tier="safe", action_why="command policy clean")
         if oos_r:
             return pv("risky", "out-of-scope host/port", "out-of-scope", (oos_r,), out_of_scope=True,
                       action_tier="safe", action_why="command policy clean")

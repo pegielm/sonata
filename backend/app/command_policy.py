@@ -95,6 +95,7 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"hides the real destination", "net-curl-hidden-destination"),
     (r"relays to a service on this machine", "net-local-relay"),
     (r"xargs feeds destinations", "net-xargs-dynamic-destination"),
+    (r"follows redirects", "net-follow-redirect"),
     # --- destructive ------------------------------------------------------------------------------
     (r"no-preserve-root", "destructive-rm-no-preserve-root"),
     (r"delete targeting a system", "destructive-delete-system-path"),
@@ -200,6 +201,7 @@ NEVER_ALLOWLIST = frozenset({
     # engines + sockets on the operator's machine (stop / replace / escape every container): never pre-approvable
     "cred-operator-secrets", "priv-container-engine", "priv-container-socket",
     "scope-out-of-scope",  # the destination dimension has its own toggle (auto_approve_out_of_scope)
+    "net-follow-redirect",  # same dimension (a redirect may leave the scope): only auto_approve_out_of_scope
 })
 
 
