@@ -245,7 +245,32 @@ def list_loot(base: str, kind: str | None = None, *, reveal: bool = False) -> li
         k = _norm_kind(kind)
         rows = [r for r in rows if r.get("kind") == k]
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
-    return [_shape(r, reveal=reveal) for r in rows]
+    if reveal:
+        return [_shape(r, reveal=True) for r in rows]
+    mask = _text_masker(_load(base))
+    return [_mask_fields(_shape(r, reveal=False), r, mask) for r in rows]
+
+
+# Free-text fields of a loot row that may QUOTE a secret ("config.py: password=…", username "alice:pw").
+_TEXT_FIELDS = ("title", "where_found", "works_on", "notes", "username")
+
+
+def _text_masker(rows: list[dict]):
+    from . import export as _x  # lazy: export imports this module
+
+    return _x.text_masker(rows)
+
+
+def _mask_fields(shaped: dict, raw: dict, mask) -> dict:
+    """A redacted row must not leak its own (or another row's) value through its free-text fields."""
+    v = str(raw.get("value") or "")
+    for k in _TEXT_FIELDS:
+        t = shaped.get(k)
+        if isinstance(t, str) and t:
+            if len(v) >= 4:
+                t = t.replace(v, "[value masked]")
+            shaped[k] = mask(t)
+    return shaped
 
 
 def get(base: str, loot_id: str, *, reveal: bool = False) -> dict | None:

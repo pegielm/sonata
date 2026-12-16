@@ -375,10 +375,12 @@ def loot_rows(loot: list[dict] | None) -> list[dict]:
     from . import loot as _loot
 
     out = []
+    m = text_masker(loot)  # a where-found / title that quotes a secret (its own or another row's) is masked too
     for r in loot or []:
         v = _s(r.get("value"))
-        out.append({"id": _s(r.get("id")), "kind": _s(r.get("kind")), "title": _s(r.get("title")),
-                    "where_found": _s(r.get("where_found")), "works_on": _s(r.get("works_on")),
+        own = (lambda t, v=v: t.replace(v, "[value masked]") if len(v) >= 4 and not _REDACTED.search(v) else t)
+        out.append({"id": _s(r.get("id")), "kind": _s(r.get("kind")), "title": m(own(_s(r.get("title")))),
+                    "where_found": m(own(_s(r.get("where_found")))), "works_on": m(own(_s(r.get("works_on")))),
                     "value": v if _REDACTED.search(v) else _loot.redact(v)})
     return out
 
@@ -476,9 +478,10 @@ def mask_tree(obj: Any, masker) -> Any:
     return obj
 
 
-def mask_findings(findings: list[dict], loot: list[dict] | None) -> list[dict]:
-    """Copies of ``findings`` whose text fields have raw loot values masked (the inputs are not modified)."""
-    pats = _secret_patterns(loot)
+def mask_findings(findings: list[dict], loot: list[dict] | None, extra: list[str] | tuple[str, ...] = ()) -> list[dict]:
+    """Copies of ``findings`` whose text fields have raw loot values (and ``extra`` secrets) masked (the inputs
+    are not modified)."""
+    pats = _secret_patterns(loot, extra=extra)
     if not pats:
         return findings
     out = []
@@ -491,8 +494,9 @@ def mask_findings(findings: list[dict], loot: list[dict] | None) -> list[dict]:
     return out
 
 
-def mask_reports(reports: list[dict] | None, loot: list[dict] | None) -> list[dict] | None:
-    pats = _secret_patterns(loot)
+def mask_reports(reports: list[dict] | None, loot: list[dict] | None,
+                 extra: list[str] | tuple[str, ...] = ()) -> list[dict] | None:
+    pats = _secret_patterns(loot, extra=extra)
     if not pats or not reports:
         return reports
     return [{**r, "title": _mask_with(_s(r.get("title")), pats), "body": _mask_with(_s(r.get("body")), pats)}
@@ -1481,9 +1485,14 @@ def render(fmt: str, pentest: dict, findings: list[dict], reports: list[dict] | 
     ``mask_secrets`` (default on): every RAW loot value (credential / secret / flag — pass ``loot`` with
     revealed values) found in finding text or reporter sections is replaced by ``[loot:<id> masked]`` in every
     format. The loot appendix itself is always redacted."""
-    if mask_secrets and loot:
-        findings = mask_findings(findings, loot)
-        reports = mask_reports(reports, loot)
+    if mask_secrets:
+        # credentials the operator wrote into the scope / brief (test accounts) are secrets in an export too
+        extra = scope_secret_values(_s(pentest.get("scope")) + "\n" + _s(pentest.get("product")))
+        if loot or extra:
+            findings = mask_findings(findings, loot, extra)
+            reports = mask_reports(reports, loot, extra)
+            m = text_masker(loot, extra=extra)
+            pentest = {**pentest, "scope": m(_s(pentest.get("scope"))), "product": m(_s(pentest.get("product")))}
     if fmt == "sarif":
         return to_sarif(pentest, findings, generated_at=generated_at)
     if fmt == "json":

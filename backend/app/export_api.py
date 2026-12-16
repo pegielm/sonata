@@ -3,7 +3,8 @@
   GET /api/pentests/{pid}/export?format=sarif|json|csv|markdown|html
         [&status=validated,open…] [&min_severity=low|medium|high|critical] [&include_unvalidated=true|false]
         [&inline=true]      (serve for viewing in a tab — the "Print / Save as PDF" path — not as a download)
-        [&mask_secrets=true|false]  (default true: raw loot values in finding / report text → [loot:<id> masked])
+        [&mask_secrets=true|false]  (default true: raw loot values in finding / report text → [loot:<id> masked];
+                                     false requires &confirm_unmasked=true)
   GET /api/pentests/{pid}/export/timeline?format=markdown|json
   GET /api/pentests/{pid}/report/check     report hygiene issues (export.report_issues)
 
@@ -80,8 +81,14 @@ async def report_check(pid: str) -> dict:
 @router.get("/api/pentests/{pid}/export")
 async def export_pentest(pid: str, format: str = "markdown", status: str | None = None,
                          min_severity: str | None = None, include_unvalidated: bool = True,
-                         inline: bool = False, mask_secrets: bool = True) -> Response:
+                         inline: bool = False, mask_secrets: bool = True,
+                         confirm_unmasked: bool = False) -> Response:
     pentest = _pentest(pid)
+    if not mask_secrets and not confirm_unmasked:
+        # an UNMASKED export (raw credentials / flags in the file) needs the operator's explicit confirmation,
+        # not just a flipped query parameter
+        raise HTTPException(status_code=400, detail="mask_secrets=false writes raw secrets into the export: add "
+                                                    "confirm_unmasked=true to confirm")
     fmt = (format or "").strip().lower()
     if fmt == "md":
         fmt = "markdown"
