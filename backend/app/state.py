@@ -100,6 +100,9 @@ SETTINGS: dict = {"tier_count": 2, "tiers": {}, "conclude_fallback": True,
 # ephemeral `spawned` event. Lets the UI reconcile its agent tree after a WebSocket reconnect (spawned
 # events aren't replayed, so a brief drop would otherwise leave a late agent bare / off the map).
 AGENT_META: dict[str, dict] = {}
+# session id → request ids of the ask_user questions it published (bus.publish records them; whether one is still
+# open is the broker's call). Lets a plain operator message ANSWER a pending question instead of queuing a turn.
+OPEN_QUESTIONS: dict[str, list[str]] = {}
 
 # pid → the pentest's loot base (outputs dir), cached so the per-event secret redaction resolves it
 # without an _outputs_dir() mkdir on the publish hot path. Cleared by the reset/delete purge.
@@ -236,6 +239,10 @@ class EventBus:
             ts = max(float(ts), self._last_ts)
             self._last_ts = ts
         event = {**event, "seq": seq, "ts": ts}
+        if event.get("kind") == "ask_user" and event.get("request_id") and event.get("session_id"):
+            qs = OPEN_QUESTIONS.setdefault(str(event["session_id"]), [])
+            qs.append(str(event["request_id"]))
+            del qs[:-20]
         # Redact secrets in what is PERSISTED and SERVED: loot values → ‹loot:ID›, auth headers →
         # ‹redacted›. Only the event copy — the model's own messages keep the real values. Resolved from the
         # event's pentest or the session→pentest map; a failure never blocks the publish.

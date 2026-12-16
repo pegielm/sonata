@@ -170,6 +170,31 @@ def _runtimes_summary() -> list[dict]:
     return out
 
 
+def suggested_scope(pentest: dict) -> str:
+    """A scope PROPOSAL built from the engagement's targets (host:port each, everything else out) — offered when
+    targets are set and the scope is still empty; the operator confirms or edits it."""
+    from urllib.parse import urlsplit
+
+    from . import finding_gate
+
+    lines = []
+    for t in finding_gate.engagement_targets(pentest):
+        raw = str(t or "").strip()
+        if not raw:
+            continue
+        u = urlsplit(raw if "://" in raw else "http://" + raw)
+        host = u.hostname or ""
+        if not host:
+            continue
+        port = u.port or ({"https": 443, "http": 80}.get(u.scheme))
+        lines.append(f"{host}:{port}" if port else host)
+    lines = list(dict.fromkeys(lines))
+    if not lines:
+        return ""
+    return ("In scope: " + ", ".join(lines) + ".\nOut of scope: every other host and port, and the internet. "
+            "No denial of service.")
+
+
 async def _get_setup(pentest: dict) -> str:
     from . import mcp as _mcp, preflight
     from .db import db
@@ -187,6 +212,10 @@ async def _get_setup(pentest: dict) -> str:
         "authorization_confirmed_at": pentest.get("authorization_confirmed_at"),
         "preflight": preflight.summary(preflight.run_static(pentest)),
     }
+    if not str(pentest.get("scope") or "").strip():
+        sug = suggested_scope(pentest)
+        if sug:
+            out["suggested_scope"] = sug  # propose it (update_setup scope=...) and confirm with the operator
     return json.dumps(out, indent=1, default=str)
 
 
@@ -341,6 +370,36 @@ def _weakenings(pentest: dict, patch: dict) -> list[str]:
     return out
 
 
+# Keys `_weakenings` can name (a weakening of any of them needs the operator's yes).
+_WEAKENING_KEYS = ("sandbox", "sandbox_network", "sandbox_strict", "sandbox_readonly_root", "sandbox_full_control",
+                   "autonomy", "auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions",
+                   "allowed_rule_ids")
+
+
+def gated_keys(pentest: dict, patch: dict) -> list[str]:
+    """The keys of `patch` that need the operator's consent: managed-target execution fields that change, and every
+    field whose change would lower a safety setting (judged one key at a time)."""
+    out = [k for k in TARGET_EXEC_FIELDS if k in patch and patch[k] != pentest.get(k)]
+    out += [k for k in _WEAKENING_KEYS if k in patch and _weakenings(pentest, {k: patch[k]})]
+    return out
+
+
+def seat_changes(before: list[dict] | None, after: list[dict] | None) -> list[str]:
+    """Model / runtime / provider changes to seats that ALREADY existed with that value set (adding the first
+    roster, a new seat, or filling a model that was left to the runtime default is not one)."""
+    old = {str(a.get("role") or ""): a for a in (before or []) if isinstance(a, dict)}
+    out = []
+    for a in after or []:
+        b = old.get(str(a.get("role") or ""))
+        if b is None:
+            continue
+        for k in ("runtime", "model", "provider_id"):
+            # an EXPLICIT earlier choice that changes (filling in a missing model is not a change)
+            if (b.get(k) or None) is not None and (a.get(k) or None) != (b.get(k) or None):
+                out.append(f"{a.get('role')}.{k}: {b.get(k)} -> {a.get(k) or '(default)'}")
+    return out
+
+
 def target_exec_lines(src: dict) -> list[str]:
     """The managed-target execution settings as shown to the operator (env: KEYS only, never values)."""
     lines = []
@@ -355,11 +414,13 @@ def target_exec_lines(src: dict) -> list[str]:
 
 
 async def _consent_for_risky_patch(pentest: dict, patch: dict,
-                                   ask: Callable[[str], Awaitable[str]] | None) -> str | None:
+                                   ask: Callable[[str], Awaitable[str]] | None,
+                                   seat_lines: list[str] | None = None) -> str | None:
     """None when `patch` needs no consent or the operator said yes; else the refusal text."""
     exec_keys = [k for k in TARGET_EXEC_FIELDS if k in patch and patch[k] != pentest.get(k)]
     weak = _weakenings(pentest, patch)
-    if not exec_keys and not weak:
+    seat_lines = list(seat_lines or [])
+    if not exec_keys and not weak and not seat_lines:
         return None
     parts = []
     if exec_keys:
@@ -367,13 +428,17 @@ async def _consent_for_risky_patch(pentest: dict, patch: dict,
         parts.append("The setup agent wants to set the MANAGED TARGET command that sonata will run on this "
                      "host:\n  " + ("\n  ".join(shown) or "(clear the target command settings)"))
     if weak:
-        parts.append("It also wants to LOWER these safety settings:\n  " + "\n  ".join(weak))
+        parts.append(("It also wants" if parts else "The setup agent wants") + " to LOWER these safety settings:\n  "
+                     + "\n  ".join(weak))
+    if seat_lines:
+        parts.append(("It also wants" if parts else "The setup agent wants") + " to CHANGE existing seats:\n  "
+                     + "\n  ".join(seat_lines))
     if ask is None or not _yes(await ask("\n".join(parts) + "\nApply exactly this? (yes/no)")):
-        return ("ERROR: the operator did not approve "
-                + ("the managed-target command" if exec_keys else "")
-                + (" and " if exec_keys and weak else "")
-                + ("lowering " + "; ".join(weak) if weak else "")
-                + ". Nothing was changed. Ask the operator to set these in the UI instead.")
+        what = [x for x in ("the managed-target command" if exec_keys else "",
+                            ("lowering " + "; ".join(weak)) if weak else "",
+                            ("changing seats (" + "; ".join(seat_lines) + ")") if seat_lines else "") if x]
+        return ("ERROR: the operator did not approve " + " and ".join(what)
+                + ". Nothing of that was changed. Ask the operator to set these in the UI instead.")
     return None
 
 
@@ -412,10 +477,24 @@ async def _update_setup(pentest: dict, args: dict, *, session_id: str,
     except Exception as exc:  # pydantic ValidationError (+ anything else)
         pentest["agents"] = before_agents
         return f"ERROR: invalid value(s), nothing was changed: {exc}"
-    refusal = await _consent_for_risky_patch(pentest, patch, ask)
-    if refusal:
-        pentest["agents"] = before_agents
-        return refusal
+    # CONSENT, per field: the gated part (managed-target command, a lowered safety setting, a changed model /
+    # runtime of an existing seat — never changed unasked) is asked about ON ITS OWN; the safe part of the same
+    # patch is applied either way (a mixed patch used to be refused wholesale).
+    gated = gated_keys(pentest, patch)
+    seats = seat_changes(before_agents, pentest.get("agents")) if had_roster_op else []
+    declined: list[str] = []
+    if gated or seats:
+        gpatch = {k: patch[k] for k in gated}
+        refusal = await _consent_for_risky_patch(pentest, gpatch, ask, seat_lines=seats)
+        if refusal:
+            declined = gated + ([f"seat changes ({'; '.join(seats)})"] if seats else [])
+            for k in gated:
+                patch.pop(k, None)
+            if seats:
+                pentest["agents"] = before_agents
+                had_roster_op = False
+            if not patch and not had_roster_op:
+                return refusal
     auth_before = __import__("app.preflight", fromlist=["x"]).auth_snapshot(pentest)
     relocate.apply_change(pentest, lambda: pentest.update(patch))  # working_dir change → migrate runtime files
     from . import preflight as _pf
@@ -429,7 +508,12 @@ async def _update_setup(pentest: dict, args: dict, *, session_id: str,
         pub_patch["agents"] = pentest.get("agents") or []
     await publish({"kind": "setup_update", "session_id": session_id, "pentest_id": pentest["id"],
                    "patch": pub_patch, "reason": reason})
-    return json.dumps({"ok": True, "applied": sorted(pub_patch), **_summary_block(pentest)}, indent=1, default=str)
+    out = {"ok": True, "applied": sorted(pub_patch), **_summary_block(pentest)}
+    if declined:
+        out["not_applied"] = declined
+        out["note"] = ("The operator declined the gated part; the rest was applied. Do not retry the declined "
+                       "fields — tell the operator they can set them in the UI.")
+    return json.dumps(out, indent=1, default=str)
 
 
 # ==================================================================================================

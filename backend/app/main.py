@@ -1552,6 +1552,16 @@ async def session_message(sid: str, body: SessionMessageBody) -> dict:
     await bus.publish({"kind": "user_text", "session_id": sid, "text": body.text,
                        "context": body.context,
                        "pentest_id": getattr(agent, "pentest_id", None)})
+    # A question of this session is WAITING for the operator (ask_user, a setup consent question): the message IS
+    # the answer. Queuing it as a new turn instead left the agent blocked on the question — and a setup session
+    # ended without the operator's answer ever reaching it.
+    if not body.interrupt and body.context is None:
+        from .state import OPEN_QUESTIONS
+
+        open_q = [r for r in OPEN_QUESTIONS.get(sid, []) if broker.is_pending(r)]
+        OPEN_QUESTIONS[sid] = open_q
+        if open_q and broker.resolve(open_q[-1], {"allow": True, "message": None, "answer": body.text}):
+            return {"ok": True, "answered": open_q[-1]}
     text = body.text
     if body.context is not None:
         context_label = "live pentest state and attached context" if agent.kind == "overseer" else "operator-attached pentest context"

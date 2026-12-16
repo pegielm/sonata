@@ -156,8 +156,12 @@ def test_seat_operations_accept_what_the_agent_tried(monkeypatch):
     out = run({"set_seat": [{"role": "code-analysis", "model": "haiku"}, {"role": "validator", "model": "sonnet"}]})
     assert out["seats"]["code-analysis"]["model"] == "claude-haiku-4-5"
     assert out["seats"]["validator"]["model"] == "claude-sonnet-4-5"
-    # set_all_seats resolves the alias for every seat, and the result echoes the truth
-    out = run({"set_all_seats": {"model": "haiku"}})
+    # set_all_seats resolves the alias for every seat, and the result echoes the truth (changing the validator's
+    # explicit sonnet needs the operator's yes — seats are never changed unasked)
+    async def _yes(_q):
+        return "yes"
+    out = json.loads(_run(agent_setup.run("update_setup", {"patch": {"set_all_seats": {"model": "haiku"}}},
+                                          pentest_id=pid, session_id="s", publish=_pub, ask=_yes)))
     assert {s["model"] for s in out["seats"].values()} == {"claude-haiku-4-5"}
     assert all(a["model"] == "claude-haiku-4-5" for a in PENTESTS[pid]["agents"])
 
