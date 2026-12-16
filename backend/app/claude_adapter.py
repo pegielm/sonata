@@ -542,12 +542,51 @@ def role_max_turns(role_def: Any, pentest: dict | None = None) -> int | None:
 NATIVE_SUBAGENT_TOOLS = ("Agent", "Task")
 
 
+# The Claude CLI's BUILT-IN tools sonata intends an agent to have — passed as the explicit base set
+# (ClaudeAgentOptions.tools → `--tools`), so any built-in a future CLI adds is OFF by default. MCP tools (the
+# platform's mcp__hitl__* and operator-attached servers) are not affected by this list. Names a given CLI does
+# not know are ignored by it (BashOutput / KillShell are older names of TaskOutput / TaskStop).
+# NOT included on purpose: the CLI's own PowerShell tool (the gate only classifies Bash — sonata's own-loop
+# run_powershell is the gated PowerShell path), Agent/Task (subagents bypass the platform), ListAgents /
+# SendMessage (reach the operator's OTHER Claude sessions), DesignSync / Artifact* / Workflow / Skill / Cron* /
+# Monitor / PushNotification / ScheduleWakeup / worktrees / ToolSearch.
+CLAUDE_BUILTIN_TOOLS: tuple[str, ...] = (
+    "Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch",
+    "TaskOutput", "TaskStop", "BashOutput", "KillShell", "TodoWrite",
+)
+# Backstop deny list (also refused by the PreToolUse hook): built-ins seen in the CLI's default set that a
+# sonata agent must never have, should the base-set option ever be ignored.
+CLAUDE_DENIED_BUILTINS: tuple[str, ...] = (
+    "ListAgents", "SendMessage", "SendUserMessage", "DesignSync", "PowerShell", "Artifact", "ArtifactComments",
+    "ArtifactData", "Workflow", "Skill", "CronCreate", "CronDelete", "CronList", "Monitor", "PushNotification",
+    "ScheduleWakeup", "EnterWorktree", "ExitWorktree", "RemoteTrigger", "TeamCreate", "TeamDelete", "ToolSearch",
+    "McpTaskCheck", "ReportFindings", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "SlashCommand",
+)
+
+
+def _builtin_tools(role_def: Role, pentest_id: str | None) -> list[str]:
+    """The explicit built-in base set for this agent: CLAUDE_BUILTIN_TOOLS minus everything disallowed for it."""
+    deny = set(_disallowed_tools(role_def, pentest_id))
+    for tool_, companions in _COMPANIONS.items():  # a role without Edit must not keep MultiEdit, etc.
+        if tool_ in deny:
+            deny.update(companions)
+    return [t for t in CLAUDE_BUILTIN_TOOLS if t not in deny]
+
+
+# A denied tool takes its companions with it (no_tools lists the primary name only).
+_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "Edit": ("MultiEdit",), "Write": ("MultiEdit", "NotebookEdit"),
+    "Bash": ("TaskOutput", "TaskStop", "BashOutput", "KillShell"),
+}
+
+
 def _disallowed_tools(role_def: Role, pentest_id: str | None) -> list[str]:
-    """The role's structural no_tools, the CLI's built-in subagent tools (NATIVE_SUBAGENT_TOOLS), plus Claude's
-    built-in WebSearch when the pentest switched internet research off (the platform's own research tools
-    refuse in that case too)."""
+    """The role's structural no_tools, the CLI's built-in subagent tools (NATIVE_SUBAGENT_TOOLS), the backstop
+    CLAUDE_DENIED_BUILTINS, plus Claude's built-in WebSearch when the pentest switched internet research off
+    (the platform's own research tools refuse in that case too)."""
     out = list(role_def.no_tools or [])
     out += [t for t in NATIVE_SUBAGENT_TOOLS if t not in out]
+    out += [t for t in CLAUDE_DENIED_BUILTINS if t not in out]
     from . import research as _research  # lazy
 
     if not _research.enabled_for(_pentest_doc(None, pentest_id)) and "WebSearch" not in out:
@@ -1229,6 +1268,8 @@ def build_options(
     if extra_allowed:
         allowed.extend(extra_allowed)
 
+    _builtins = frozenset(_builtin_tools(role_def, pentest_id))
+
     # ---- PreToolUse hook: selective escalation gate ----
     async def pre_tool(input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         tool_name = input_data.get("tool_name", "")
@@ -1239,6 +1280,12 @@ def build_options(
             # MCP calls are sanctioned by the operator configuring + attaching the server, so allow them
             # (the escalation gate below still covers native shell/file heavy commands).
             return _ALLOW
+        if tool_name not in _builtins and tool_name not in NATIVE_SUBAGENT_TOOLS:
+            # belt and braces: a built-in outside the explicit base set (a new CLI tool, ListAgents/SendMessage…)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": (
+                                               f"REFUSED: the built-in tool {tool_name} is not available to sonata "
+                                               "agents. Use your shell, file and mcp__hitl__* tools.")}}
         if tool_name in NATIVE_SUBAGENT_TOOLS:  # belt and braces: also in disallowed_tools
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": (
@@ -1327,6 +1374,7 @@ def build_options(
         permission_mode="default",
         setting_sources=[],  # hermetic: don't inherit the user's allow-rules / CLAUDE.md
         mcp_servers=mcp_servers,
+        tools=sorted(_builtins),  # the explicit built-in base set: unknown / future CLI built-ins are off
         allowed_tools=allowed,
         **({"resume": resume} if resume else {}),  # CONTINUE a prior SDK session in-place
         **({"effort": effort} if effort else {}),  # reasoning effort — sent only when set
