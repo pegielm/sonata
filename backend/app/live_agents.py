@@ -459,6 +459,7 @@ class LiveAgent:
 
     async def interrupt(self) -> None:
         """Halt the current turn (the agent stays alive and returns to idle)."""
+        expect_cli_exit()
         try:
             if self.client is not None:
                 await self.client.interrupt()
@@ -484,6 +485,7 @@ class LiveAgent:
 
     async def stop(self) -> None:
         self._stop = True
+        expect_cli_exit()
         release_paused(self.session_id)  # a paused+stopped loop must leave its gate immediately (no hang)
         try:
             if self.client is not None:
@@ -609,7 +611,17 @@ class LiveAgent:
                         self._end_reason, self._end_detail = "model_refusal", self._turn_end_detail
                         break
         except Exception as exc:
-            if not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
+            budget_stop = False
+            try:  # the budget interrupted this agent: its CLI exiting non-zero is the expected end, not an error
+                from . import budget as _budget
+                budget_stop = _budget.REG.agent_state(self.session_id) == "exhausted"
+            except Exception:  # noqa: BLE001
+                pass
+            if budget_stop and not self._stop:
+                self._end_reason, self._end_detail = "budget", "stopped by the token / time budget"
+            elif is_expected_exit_error(str(exc)) and not self._stop:
+                self._end_reason, self._end_detail = "stopped", "the CLI exited after sonata interrupted it"
+            elif not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
                 self._end_reason, self._end_detail = classify_error(exc)
                 await self.publish(
                     {"kind": "error", "session_id": self.session_id, "message": f"{type(exc).__name__}: {exc}"}
@@ -621,6 +633,42 @@ class LiveAgent:
             await self.publish({"kind": "status", "session_id": self.session_id, "state": "done", **ef})
             _REGISTRY.pop(self.session_id, None)
             cleanup_session(self.session_id)
+
+
+# ---- an EXPECTED CLI exit is not an error ----------------------------------------------------------------------
+# When sonata stops / interrupts a Claude agent (operator stop, budget exhaustion, pause) the CLI process may exit
+# with code 1 and the SDK logs "Fatal error in message reader: Command failed with exit code 1" at ERROR level —
+# noise in every budget-limited run (seen on Windows). Within EXPECTED_EXIT_WINDOW_S of such a stop that line is
+# demoted to DEBUG; any other SDK error still logs as an error.
+EXPECTED_EXIT_WINDOW_S = 60.0
+_EXPECTED_EXIT_UNTIL = 0.0
+
+
+def expect_cli_exit(window: float = EXPECTED_EXIT_WINDOW_S) -> None:
+    global _EXPECTED_EXIT_UNTIL
+    _EXPECTED_EXIT_UNTIL = max(_EXPECTED_EXIT_UNTIL, time.time() + window)
+
+
+def is_expected_exit_error(text: str) -> bool:
+    """A CLI 'exit code N' failure that follows a stop sonata itself caused."""
+    t = str(text or "")
+    return time.time() < _EXPECTED_EXIT_UNTIL and "exit code" in t.lower() and (
+        "message reader" in t.lower() or "command failed" in t.lower())
+
+
+class _ExpectedExitFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        if record.levelno >= logging.ERROR and is_expected_exit_error(msg):
+            record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+            return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
+        return True
+
+
+logging.getLogger("claude_agent_sdk._internal.query").addFilter(_ExpectedExitFilter())
 
 
 def register(agent: AgentHandle) -> None:
