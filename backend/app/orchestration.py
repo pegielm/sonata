@@ -175,6 +175,7 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
             # finding's own location host), not just the primary target_address, so a finding on one
             # target is not rejected for failing to mention the primary target's host.
             loc = ""
+            existing = {}
             try:
                 existing = knowledge.get_finding(base, p.get("id", "")) or {}
                 loc = existing.get("location") or ""
@@ -193,6 +194,7 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
                 source_available=source_available,
                 source_dir=source_dir, evidence_id=evid,
                 poc_path=str(p.get("poc_path") or ""), outputs_dir=base,
+                finding=existing, reproduction=str(p.get("reproduction") or ""),
             )
             patch = {
                 "status": status,

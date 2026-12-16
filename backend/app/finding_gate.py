@@ -354,6 +354,67 @@ def poc_problem(poc_path: str | None, outputs_dir: str | None) -> str:
             "or omit poc_path when the proof needs no code — then re-validate.")
 
 
+# ---- IMPACT gate: 'validated' must show the CLAIMED impact, not just a request --------------------------------
+# A real run marked an MFA brute-force finding 'validated' from 5 wrong codes — that shows the code is checked, not
+# that it can be brute-forced. For the brute-force / missing-rate-limit class the evidence (or reproduction) must
+# show VOLUME without limiting (>= BRUTE_MIN_ATTEMPTS attempts, none throttled) or an actual SUCCESSFUL guess /
+# bypass; otherwise the verdict is 'needs-info' with what would prove it.
+BRUTE_MIN_ATTEMPTS = 20
+_BRUTE_CWES = frozenset({"cwe-307", "cwe-799", "cwe-770", "cwe-1216"})
+_BRUTE_TEXT = re.compile(r"(?i)brute[- ]?forc|rate[- ]?limit|throttl|lock[- ]?out|attempt limit|unlimited (?:login|attempt|"
+                         r"guess)|no limit on (?:login|attempt)|enumerat\w* (?:otp|code|pin)")
+_ATTEMPT_COUNT = re.compile(r"(?i)(\d[\d,]*)\s*(?:(?:consecutive|sequential|failed|wrong|invalid|incorrect|bad|"
+                            r"guess(?:ed)?|different|random|unique|distinct|mfa|otp|login)\s+){0,3}(?:attempts?|"
+                            r"requests?|tries|guesses|codes|logins?|otps?|pins?|passwords)\b")
+_BRUTE_SUCCESS = re.compile(r"(?i)\b(?:found|recovered|cracked|guessed|brute[- ]?forced|hit)\s+(?:the\s+|a\s+|valid\s+|"
+                            r"correct\s+)*(?:code|otp|pin|password|token|credential)s?\b|\bbypass(?:ed)?\b|"
+                            r"correct (?:code|otp|pin) (?:was|is)\b|login succeeded|authenticated as\b")
+_LIMIT_SEEN = re.compile(r"(?i)\b429\b|too many (?:requests|attempts)|locked out|account locked|retry-after|"
+                         r"rate limit(?:ed| exceeded)")
+
+
+def _limit_seen(text: str) -> bool:
+    """Throttling / lockout in the evidence — not when negated ('no 429', 'without lockout', 'never locked')."""
+    for m in _LIMIT_SEEN.finditer(text):
+        before = text[max(0, m.start() - 16):m.start()].lower()
+        if not re.search(r"\b(?:no|not|without|never|zero|nor)\b[\w\s,/-]*$", before):
+            return True
+    return False
+
+
+def brute_force_class(finding: dict | None) -> bool:
+    """Is this finding a brute-force / missing rate-limit claim (by CWE, or by its title)?"""
+    f = finding or {}
+    from . import fingerprint as _fp
+
+    if _fp.normalize_cwe(f.get("cwe")) in _BRUTE_CWES:
+        return True
+    return bool(_BRUTE_TEXT.search(str(f.get("title") or "")))
+
+
+def impact_problem(finding: dict | None, evidence_text: str, reproduction: str = "") -> str:
+    """Why a 'validated' verdict does not show the finding's claimed impact ('' = fine). Today: the brute-force /
+    rate-limit class (see BRUTE_MIN_ATTEMPTS)."""
+    if not brute_force_class(finding):
+        return ""
+    text = f"{evidence_text or ''}\n{reproduction or ''}"
+    if _BRUTE_SUCCESS.search(text):
+        return ""
+    counts = [int(m.group(1).replace(",", "")) for m in _ATTEMPT_COUNT.finditer(text)
+              if m.group(1).replace(",", "").isdigit()]
+    most = max(counts) if counts else 0
+    limited = _limit_seen(text)
+    if most >= BRUTE_MIN_ATTEMPTS and not limited:
+        return ""
+    seen = f" (the evidence shows at most {most} attempt{'s' if most != 1 else ''})" if most else ""
+    limited = " and shows throttling / lockout (429, Retry-After, locked)" if limited else ""
+    return (f"Cannot mark this brute-force / rate-limit finding 'validated'{seen}{limited}: a handful of wrong "
+            f"codes proves the check exists, not that it can be brute-forced. Show at least {BRUTE_MIN_ATTEMPTS} "
+            "consecutive attempts with no throttling or lockout (status of each, timing) — or an actual successful "
+            "guess / bypass — in the evidence or reproduction; otherwise record 'needs-info' with that as the next "
+            "step.")
+
+
 def gate_validation(
     desired_status: str,
     *,
@@ -368,6 +429,8 @@ def gate_validation(
     evidence_id: str = "",
     poc_path: str = "",
     outputs_dir: str | None = None,
+    finding: dict | None = None,
+    reproduction: str = "",
 ) -> tuple[str, str, str]:
     """Classify a validator's requested status → (status, provenance, reason).
 
@@ -387,6 +450,9 @@ def gate_validation(
     path: a broken runtime proof is not upgraded to a source proof.
     A ``poc_path`` that is given but does not exist (checked when ``outputs_dir`` — ``<workspace>/outputs`` — is
     passed) is the same HARD downgrade: a validated finding must not cite a PoC file nobody can open.
+    ``finding`` (the existing finding: title / cwe) + ``reproduction``: the IMPACT gate (`impact_problem`) — a
+    runtime 'validated' of the brute-force / rate-limit class must show volume or a successful guess, else it is
+    the same downgrade to 'needs-info'.
     `reason` is a human/agent-readable message to surface (empty for a clean pass-through).
     """
     d = (desired_status or OPEN).strip().lower()
@@ -437,6 +503,10 @@ def gate_validation(
             "evidence_id, then re-validate. An un-run PoC file, or a chain 'confirmed by inference', is not a "
             "runtime validation — otherwise use 'needs-info' and state exactly what would prove it." + source_hint
         )
+
+    imp = impact_problem(finding, ev, reproduction)
+    if imp:
+        return NEEDS_INFO, PROV_MISSING, imp
 
     # Multi-target: accept evidence that references ANY in-scope target host (or the finding's own
     # location host), not only the single primary target_address.
