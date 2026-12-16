@@ -48,7 +48,10 @@ log = logging.getLogger("browser_tool")
 
 Approve = Callable[[str, dict], Awaitable[dict]]
 
-UNAVAILABLE = "browser tool unavailable: run `pip install playwright && playwright install chromium`"
+UNAVAILABLE = ("browser tool unavailable: Playwright / Chromium is not installed for the sonata backend (the operator "
+               "can install it on the backend host: `pip install playwright && playwright install chromium`). Do NOT "
+               "install it yourself — your shell is not where the browser runs. Use the http_request tool (session="
+               "\"<name>\" keeps a login) or curl instead.")
 ACTIONS = ("goto", "click", "type", "select", "press", "wait_for", "back", "content", "html", "eval", "screenshot",
            "cookies", "console", "network")
 # Actions that can make the page send requests to the target → paced by the pentest's noise profile.

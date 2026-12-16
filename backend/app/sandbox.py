@@ -1519,9 +1519,12 @@ def stop_sync(pentest: dict | None, pentest_id: str) -> bool:
 OWN_LOOP_FILE_TOOLS: dict[str, str | None] = {"read_file": "path", "grep": "path", "edit_file": "path",
                                               "write_file": "path", "list_dir": "path", "glob": None}
 OWN_LOOP_NET_TOOLS = ("web_fetch", "web_search", "http_request", "cve_lookup", "fetch_page")
-BROWSER_REFUSAL = ("REFUSED: the browser tool is not available in sandbox mode yet — the headless browser would "
-                   "run in the sonata backend on the HOST, outside this pentest's Docker container. Use "
-                   "http_request, or curl / a python script via run_shell (which runs inside the container).")
+BROWSER_REFUSAL = ("REFUSED: the browser tool is not available in sandbox mode — the headless browser would run in "
+                   "the sonata backend on the HOST, outside this pentest's Docker container. Do NOT try to install "
+                   "Playwright / Chromium / Selenium yourself (it is not needed and wastes your turns): use the "
+                   "http_request tool (it keeps a login with session=\"<name>\" and records evidence), or curl / a "
+                   "short python requests script in your shell. For client-side issues (XSS, CSRF) show the "
+                   "reflected / stored payload in the raw HTTP response.")
 
 
 def network_refusal(pentest: dict | None, tool: str) -> str | None:
