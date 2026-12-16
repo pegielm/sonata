@@ -185,11 +185,15 @@ _HOSTPORT_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+):(\d{1,5})(?![\
 
 
 def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
-                     pentest_id: str | None = None, cwd: str | None = None) -> str | None:
+                     pentest_id: str | None = None, cwd: str | None = None,
+                     sandboxed: bool = False) -> str | None:
     """A reason to REFUSE a tool call outright (no operator prompt, no autonomy auto-approval), or None.
 
-    Today: any shell / web call whose destination is the sonata backend itself (self_guard), and file-tool
-    paths outside what the agent may touch (file_guard). Runs BEFORE `_escalation_reason` in every gate."""
+    Today: any shell / web call whose destination is the sonata backend itself (self_guard), file-tool paths
+    outside what the agent may touch (file_guard), and — on the operator's machine (not `sandboxed`, i.e. the
+    shell does not run in a sonata Docker container) — a shell command whose file operand is a protected root
+    (sonata data, the Claude token file, credential stores: file_guard.shell_verdicts). Runs BEFORE
+    `_escalation_reason` in every gate."""
     from . import self_guard
     from . import script_scan as _ss
 
@@ -202,6 +206,10 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
         return fv[1]
     if tool_name == "Bash":
         cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
+        if cmd and not sandboxed:
+            for action, why in file_guard.shell_verdicts(cmd, cwd=cwd, pentest=_pentest_doc(pentest, pentest_id)):
+                if action == "deny":
+                    return why
         if cmd:
             scan = _ss.scan_command(cmd)
             for ep in list(scan.endpoints) + list(scan.mentions):
@@ -243,7 +251,8 @@ def local_copy_reason(cmd: str, doc: dict | None) -> str | None:
 
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
                        pentest_id: str | None = None, shell: str | None = None,
-                       cwd: str | None = None, in_container: bool = False) -> str | None:
+                       cwd: str | None = None, in_container: bool = False,
+                       sandboxed: bool = False) -> str | None:
     """Return a human-readable reason to pause, or None to auto-allow. The shared gate for every runtime.
 
     Shell: escalates when EITHER `command_policy.classify` OR the legacy regexes say so (operator-facing
@@ -258,7 +267,10 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
     `in_container` (set by the adapter ONLY when this shell runs in a FULL-CONTROL Docker sandbox): the
     command-policy / legacy clauses that only matter on the operator's machine are dropped (app.full_control —
     package installs, privilege/persistence/system changes, deletes outside /workspace, …). Scope, unknown
-    destinations, active scans, host-credential rules, network-exfil and unparseable/obfuscated clauses stay."""
+    destinations, active scans, host-credential rules, network-exfil and unparseable/obfuscated clauses stay.
+
+    `sandboxed` (any sonata Docker sandbox — full control implies it): the shell's paths are the container's, so
+    the out-of-workspace shell file check (file_guard.shell_verdicts) is skipped; every other clause stays."""
     from . import script_scan as _ss
 
     cmd = ""
@@ -296,6 +308,11 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
         u = unknown_destination(scan, doc)
         if u:
             reasons.append((2, u))
+        if not (sandboxed or in_container):
+            from . import file_guard as _fg_sh
+
+            for action, why in _fg_sh.shell_verdicts(cmd, cwd=cwd, pentest=doc):
+                reasons.append((0 if action == "deny" else 3, why))
     elif tool_name in _WEB_TOOLS and isinstance(tool_input, dict):
         url = str(tool_input.get("url") or "").strip()
         method = str(tool_input.get("method") or "GET").strip().upper()
@@ -1105,7 +1122,9 @@ def build_options(
                                                "reporter, ...) or spawn_subagent (a short helper job).")}}
         # The SDK's Bash tool runs in this host's resolved shell (Git Bash on Windows) — classify with it.
         _shell = _operator_shell.shell_kind() if tool_name == "Bash" else None
-        hard = hard_deny_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd)
+        from . import sandbox as _sbx
+        _boxed = tool_name == "Bash" and _sbx.sandboxed_session(session_id)
+        hard = hard_deny_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd, sandboxed=_boxed)
         if hard:  # never asked, never auto-approved (not even in _AUTO_APPROVE sessions)
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": f"REFUSED: {hard}"}}
@@ -1113,12 +1132,11 @@ def build_options(
         # disposable container — registered by live_agents when the sandboxed transport was built, never
         # inferred from the tool input. In-container-only policy clauses are then relaxed (app.full_control);
         # scope / self-guard / host-credential gates are not. The container's shell is bash.
-        from . import sandbox as _sbx
         _in_box = tool_name == "Bash" and _sbx.full_control_session(session_id)
         reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd,
                                     shell=("bash" if _in_box else
                                            _operator_shell.classify_shell_arg(_shell) if _shell else None),
-                                    in_container=_in_box)
+                                    in_container=_in_box, sandboxed=_boxed)
         if not reason or session_id in _AUTO_APPROVE:
             # Explicit allow (not `{}`): agents run whatever they need freely; we escalate ONLY on
             # sudo/admin/destructive. Returning `{}` would defer to the CLI's own heuristics, which

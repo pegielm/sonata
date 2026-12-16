@@ -46,7 +46,7 @@ def test_audit_misses_now_escalate(cmd):
     assert esc(cmd) is not None
 
 
-@pytest.mark.parametrize("cmd", ["grep john /etc/passwd", "echo format c:", "cat users.txt | grep -i john"])
+@pytest.mark.parametrize("cmd", ["grep john users.txt", "echo format c:", "cat users.txt | grep -i john"])
 def test_documented_false_positives_dropped(cmd):
     assert esc(cmd) is None
 

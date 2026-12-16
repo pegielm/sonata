@@ -1704,7 +1704,8 @@ class OpenAIAgent:
             # The shared gate: command_policy (routed to the classifier for the shell it will ACTUALLY run in —
             # bash/wsl/git-bash → POSIX, cmd → classify_cmd, powershell → classify_powershell) + legacy
             # patterns + engagement-scope check (claude_adapter).
-            hard = hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd)
+            hard = hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd,
+                                    sandboxed=bool(ex0.is_sandbox))
             if hard:  # never asked, never auto-approved
                 return f"REFUSED: {hard}"
             # Full-control sandbox: run_shell executes as root INSIDE the disposable container (ex0 IS the
@@ -1712,8 +1713,9 @@ class OpenAIAgent:
             # self-guard and host-credential clauses do not.
             in_box = bool(getattr(ex0, "full_control", False))
             _sandbox.set_full_control_session(self.session_id, in_box)
-            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
-                                        shell=_operator_shell.classify_shell_arg(shell_kind), in_container=in_box)
+            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd,
+                                        shell=_operator_shell.classify_shell_arg(shell_kind), in_container=in_box,
+                                        sandboxed=bool(ex0.is_sandbox))
             if reason and self.session_id not in _AUTO_APPROVE:
                 decision = await self._approval(label, {"command": cmd, "shell": shell_kind}, reason)
                 if not decision.get("allow"):

@@ -444,6 +444,7 @@ class CopilotAgent:
             # the SDK spawns [path, *args, --headless, …, --stdio]). SandboxError (strict refusal / Docker
             # missing) is reported below and nothing runs on the host (fail closed).
             self._sbx = _sandbox.cli_plan_for(self.pentest_id, "copilot", self.cwd)
+            _sandbox.set_sandboxed_session(self.session_id, self._sbx is not None)
             _sandbox.set_full_control_session(self.session_id, bool(self._sbx is not None
                                                                     and self._sbx.executor.full_control))
             _cp_env = _envguard.runtime_env("copilot")  # scrubbed env + only Copilot's own GitHub token
@@ -656,7 +657,10 @@ class CopilotAgent:
             fpath = str(getattr(request, "resolved_path", None) or getattr(request, "path", None)
                         or getattr(request, "file_name", None) or "")
         ftool, finp = ("Write" if kind == "write" else "Read"), {"file_path": fpath}
-        hard = (hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id) if cmd
+        _boxed = getattr(self, "_sbx", None) is not None
+        _cwd = getattr(self, "cwd", None)
+        hard = (hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=_cwd,
+                                 sandboxed=_boxed) if cmd
                 else hard_deny_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id) if url
                 else hard_deny_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd) if fpath else None)
         if hard:  # never asked, never auto-approved
@@ -667,7 +671,8 @@ class CopilotAgent:
             # → in-container-only clauses relax (app.full_control); scope / self-guard / credentials do not.
             sbx = getattr(self, "_sbx", None)
             in_box = bool(sbx is not None and getattr(getattr(sbx, "executor", None), "full_control", False))
-            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
+            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=_cwd,
+                                        sandboxed=_boxed,
                                         **({"shell": "bash", "in_container": True} if in_box else {}))
             inp = {"command": cmd}
         elif url:

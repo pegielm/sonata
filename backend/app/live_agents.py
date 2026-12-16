@@ -229,6 +229,7 @@ def cleanup_session(session_id: str) -> None:
     try:  # the session's shell no longer runs anywhere: drop its full-control (in-container) registration
         from . import sandbox as _sbx
         _sbx.set_full_control_session(session_id, False)
+        _sbx.set_sandboxed_session(session_id, False)
     except Exception:
         pass
     try:  # drop the per-session model-dedup so a revived session re-announces its model
@@ -462,6 +463,7 @@ class LiveAgent:
             # gate relaxes in-container-only clauses for it (app.full_control). Decided HERE, where the transport
             # (host vs container) is chosen, so the gate can never relax a command that runs on the host.
             from . import sandbox as _sbx
+            _sbx.set_sandboxed_session(self.session_id, transport is not None)
             _sbx.set_full_control_session(
                 self.session_id, transport is not None
                 and bool(getattr(getattr(getattr(transport, "_plan", None), "executor", None), "full_control", False)))

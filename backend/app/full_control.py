@@ -55,6 +55,9 @@ NEVER_RELAX_PREFIXES: tuple[str, ...] = ("cred-", "net-", "parse-", "dyn-", "obf
 NEVER_RELAX_IDS: frozenset[str] = frozenset({
     "destructive-fork-bomb", "destructive-rm-no-preserve-root", "legacy-active-scan", "http-write",
     "remote-exec-lolbin",  # Windows proxy-execution binaries: never an in-container (Linux) install pattern
+    # the container engine / its socket: in a sonata container there is none (it fails), and if one were ever
+    # mounted it would control the HOST's containers — never relaxed
+    "priv-container-engine", "priv-container-socket",
 })
 
 _WORKSPACE = "/workspace"

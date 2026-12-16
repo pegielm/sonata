@@ -178,7 +178,7 @@ ALLOW = [
     "echo hi # rm -rf /",
     "command -v nmap",
     "pip install requests",
-    "docker ps",
+    "docker --version",  # (`docker ps` now escalates: priv-container-engine, see test_host_protection.py)
 ]
 
 

@@ -378,6 +378,12 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
             chk = _scope.check(sc, scan.endpoints, allow=ca.SCOPE_TOOLING_ALLOW)  # type: ignore[arg-type]
             if chk.out_of_scope:
                 oos_r = ca.scope_escalation(scan.endpoints, pentest) or oos_r or "out-of-scope destination"
+        # Shell file operands outside the workspace (the gate's file_guard.shell_verdicts clauses, host runs only):
+        # re-read from the gate reason — the cwd that decides them is the adapter's, not the request's.
+        fs = tuple(c for c in reason.split("; ") if "[rule:fs-outside-workspace]" in c)
+        if fs:
+            base = PermVerdict(base.tier, base.why, base.category, tuple(base.reasons) + fs) if base is not None \
+                else pv("review", "file access outside the pentest workspace", "outside-workspace", fs)
         if base is not None:
             return _with_scope(base, oos_r)
         lc = ca.local_copy_reason(cmd, pentest)
@@ -563,6 +569,14 @@ def raw_http_url(inp: dict) -> str:
     return f"{scheme}://{h}:{port}/" if port not in (None, "") else f"{scheme}://{h}/"
 
 
+def host_protected_ids(v: PermVerdict) -> list[str]:
+    """The command_policy.HOST_PROTECTED rule ids among a verdict's reasons."""
+    from . import command_policy as cp
+
+    ids = cp.rule_ids_of("; ".join(v.reasons))
+    return [i for i in ids if i in cp.HOST_PROTECTED]
+
+
 def decide_permission(v: PermVerdict, policy: GatePolicy) -> GateDecision:
     """Decide on BOTH dimensions (see the module doc's table): an out-of-scope destination needs
     `auto_approve_out_of_scope`; a non-safe action OR any state-changing HTTP write needs `auto_approve_risky`; a
@@ -571,6 +585,14 @@ def decide_permission(v: PermVerdict, policy: GatePolicy) -> GateDecision:
     level/policy gate applies (= toggle-off behaviour). The allow-list (rule ids) never overrides `never_auto`."""
     if policy.deny_all:
         return GateDecision("deny", reason="no operator present (--approve never)")
+    # The OPERATOR'S MACHINE (its credential stores, its container engine): no toggle, allow-list or level
+    # auto-approves these — a human decides, and with no human present the request is denied.
+    protected = host_protected_ids(v)
+    if protected:
+        why = f"{v.why} (protects the operator's machine: {', '.join(protected)} - only a human may approve)"
+        if policy.no_human:
+            return GateDecision("deny", reason=f"no operator present ({why})")
+        return GateDecision("human", reason=why)
 
     # ---- EXPLICIT TOGGLES FIRST (they win for their category at EVERY level, supervised included, and
     # override http_write_policy incl. always-ask for the dimensions they cover) ----

@@ -93,11 +93,35 @@ def _startup_dirs() -> list[Path]:
     return out
 
 
+# Operator credential stores under the home directory (cloud / registry / git / package / browser profiles).
+_HOME_SECRETS = (".ssh", ".claude", ".codex", ".copilot", ".sonata/secret.key", ".aws", ".config/gh", ".config/sonata",
+                 ".docker/config.json", ".kube", ".azure", ".config/gcloud", ".netrc", "_netrc", ".git-credentials",
+                 ".npmrc", ".pypirc", ".gnupg", ".password-store", ".vault-token", ".mozilla",
+                 ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+                 "AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data",
+                 "AppData/Roaming/Mozilla/Firefox", "AppData/Local/BraveSoftware", "AppData/Roaming/Microsoft/Credentials",
+                 "AppData/Roaming/Microsoft/Protect", "Library/Keychains", "Library/Cookies",
+                 "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox")
+
+
+def _token_file() -> Path | None:
+    """The Claude token file named by SONATA_CLAUDE_TOKEN_FILE (if set)."""
+    try:
+        from . import envguard
+
+        raw = (envguard.getenv("SONATA_CLAUDE_TOKEN_FILE") or "").strip()
+    except Exception:  # noqa: BLE001
+        raw = os.environ.get("SONATA_CLAUDE_TOKEN_FILE", "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
 def secret_read_roots() -> list[Path]:
-    """Never readable by an agent's file tools."""
+    """Never readable by an agent's file tools (or its shell, see shell_verdicts)."""
     h = _home()
-    out = [*_data_paths(), h / ".ssh", h / ".claude", h / ".codex", h / ".copilot", h / ".sonata" / "secret.key",
-           h / ".aws", h / ".config" / "gh"]
+    out = [*_data_paths(), *[h / rel for rel in _HOME_SECRETS]]
+    tf = _token_file()
+    if tf is not None:
+        out.append(tf)
     try:
         from . import secret_store
 
@@ -160,3 +184,68 @@ def path_verdict(raw: str, *, write: bool, cwd: str | None,
     if any(_under(p, r) for r in allowed):
         return None
     return "ask", f"a file {what} outside the pentest workspace: {p}"
+
+
+# ---- shell commands: the same path logic for the obvious file operands of a shell command -------------------
+# (command_policy.file_operands). Reads of a few harmless system files / tool data and the temp dirs stay quiet.
+SHELL_RULE_ID = "fs-outside-workspace"
+_SHELL_READ_OK = ("/usr/", "/opt/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/", "/snap/", "/nix/store/",
+                  "/etc/ssl/certs/", "/etc/pki/tls/certs/", "/proc/cpuinfo", "/proc/meminfo", "/proc/version",
+                  "/proc/loadavg", "/proc/uptime", "/proc/net/", "/sys/class/net/")
+_SHELL_READ_FILES = frozenset({"/etc/hosts", "/etc/resolv.conf", "/etc/os-release", "/usr/lib/os-release",
+                               "/etc/lsb-release", "/etc/issue", "/etc/debian_version", "/etc/redhat-release",
+                               "/etc/alpine-release", "/etc/protocols", "/etc/services", "/etc/nsswitch.conf",
+                               "/etc/timezone", "/etc/localtime", "/etc/mime.types", "/etc/shells", "/etc/hostname"})
+_SHELL_ANY_OK = ("/tmp/", "/var/tmp/", "/dev/shm/", "/dev/fd/", "/dev/tcp/", "/dev/udp/")  # /dev/tcp: a socket
+_SHELL_DEV_OK = frozenset({"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/stdin", "/dev/stdout",
+                           "/dev/stderr", "/dev/tty", "/tmp", "/var/tmp", "/dev/shm"})
+
+
+def _posix_literal(raw: str) -> str:
+    """The operand as a POSIX path string (Git Bash `/c/…` and WSL `/mnt/c/…` on a Windows host → `C:/…`)."""
+    t = raw.strip().strip("'\"").replace("\\", "/")
+    if os.name == "nt":
+        import re
+
+        m = re.match(r"^(?:/mnt)?/([a-zA-Z])(/.*|$)", t)
+        if m and not t.startswith(("/usr", "/bin", "/etc", "/tmp", "/opt", "/dev", "/lib", "/var", "/proc", "/sys",
+                                    "/snap", "/nix", "/home", "/root", "/srv", "/run", "/mnt/wsl")):
+            return f"{m.group(1).upper()}:{m.group(2) or '/'}"
+    return t
+
+
+def shell_verdicts(command: str, *, cwd: str | None, pentest: dict | None = None) -> list[tuple[str, str]]:
+    """[("deny" | "ask", reason)] for the file operands of a shell command (host runs only — a sonata sandbox
+    container has its own filesystem). deny: a protected root (sonata data / secret key / credential stores, and
+    for writes the protected write roots) — exactly what the native file tools refuse. ask: any other path
+    outside the workspace (cwd, the pentest's data dir, its white-box working_dir for reads, the temp dirs),
+    except harmless system reads (/usr, /opt, /etc/hosts, …)."""
+    from . import command_policy as cp
+
+    try:
+        ops = cp.file_operands(command)
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, bool]] = set()
+    for raw, write in ops:
+        if (raw, write) in seen:
+            continue
+        seen.add((raw, write))
+        lit = _posix_literal(raw)
+        if lit in _SHELL_DEV_OK or lit.startswith(_SHELL_ANY_OK):
+            continue
+        if not write and (lit in _SHELL_READ_FILES or lit.startswith(_SHELL_READ_OK)):
+            continue
+        if "*" in lit or "?" in lit:
+            lit = lit.split("*", 1)[0].split("?", 1)[0] or "/"
+        v = path_verdict(lit, write=write, cwd=cwd, pentest=pentest)
+        if v is None:
+            continue
+        what = "write to" if write else "read"
+        if v[0] == "deny":
+            out.append(("deny", f"the shell command would {what} {raw} - {v[1]}"))
+        else:
+            out.append(("ask", f"a shell command would {what} a file outside the pentest workspace ({raw}) "
+                               f"[rule:{SHELL_RULE_ID}]"))
+    return out

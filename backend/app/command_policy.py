@@ -20,7 +20,8 @@ import sys
 from dataclasses import dataclass, field
 
 __all__ = ["Verdict", "classify", "classify_powershell", "classify_cmd", "rule_id_for", "rule_id_of",
-           "rule_ids_of", "strip_rule_tag", "NEVER_ALLOWLIST", "SCOPE_RULE_IDS"]
+           "rule_ids_of", "strip_rule_tag", "NEVER_ALLOWLIST", "HOST_PROTECTED", "SCOPE_RULE_IDS",
+           "file_operands"]
 
 # Category priority — when several segments escalate, the most severe category is reported.
 # ``obfuscated``: deliberately hidden invocation (string-built / backtick / alias-renamed / encoded command).
@@ -139,6 +140,8 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"runas|as another user", "priv-elevate-process"),
     (r"security-control change", "priv-security-control"),
     (r"account|group membership", "priv-account-change"),
+    (r"container / orchestrator engine", "priv-container-engine"),
+    (r"container-engine / system socket", "priv-container-socket"),
     # --- persistence ------------------------------------------------------------------------------
     (r"into an autostart / startup folder", "persist-startup-folder"),
     (r"into a shell start-up file", "persist-shell-rc"),
@@ -166,6 +169,8 @@ _RULES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), rid) for p, r
     (r"agent cli credential store", "cred-agent-cli-store"),
     (r"ssh keys / config", "cred-ssh-keys"),
     (r"sonata's own data", "cred-sonata-store"),
+    (r"dumps the environment", "cred-env-dump"),
+    (r"operator's (?:cloud|registry|browser|developer) credential", "cred-operator-secrets"),
     (r"operator's machine|credential", "cred-store-access"),
 ))
 
@@ -191,7 +196,19 @@ NEVER_ALLOWLIST = frozenset({
     "cred-agent-cli-store", "cred-ssh-keys", "cred-sonata-store",
     "persist-startup-folder", "persist-shell-rc", "persist-authorized-keys", "persist-ps-profile",
     "persist-git-config-global",
+    # the operator's other credential stores (cloud / registry / git / browser profiles) and the container
+    # engines + sockets on the operator's machine (stop / replace / escape every container): never pre-approvable
+    "cred-operator-secrets", "priv-container-engine", "priv-container-socket",
     "scope-out-of-scope",  # the destination dimension has its own toggle (auto_approve_out_of_scope)
+})
+
+
+# Ids that protect the OPERATOR'S MACHINE itself (its credential stores, its container engine). Stronger than
+# NEVER_ALLOWLIST: no autonomy toggle (auto_approve_risky / auto_approve_out_of_scope / headless --approve all)
+# auto-approves a request carrying one of these — only a human may (autonomy.decide_permission).
+HOST_PROTECTED = frozenset({
+    "cred-agent-cli-store", "cred-ssh-keys", "cred-sonata-store", "cred-operator-secrets",
+    "priv-container-engine", "priv-container-socket",
 })
 
 
@@ -670,6 +687,9 @@ def _strip_wrappers(argv: list[str], acc: _Acc, ctx: dict) -> list[str] | None:
                     i += 1
                 else:
                     break
+            if i >= len(argv):  # bare `env` (no command): prints the whole environment
+                acc.add("credential-access", "dumps the environment (env) - it can hold tokens / keys",
+                        "cred-env-dump")
             continue
         if base in ("wsl", "wslg"):
             # WSL launcher: a first-class agent shell, so whatever it runs is classified as Linux shell text —
@@ -807,6 +827,31 @@ def _downloaded(acc: _Acc, path: str) -> bool:
     return bool(st is not None and path and _basename_of(path) in {d.lower() for d in st.downloads})
 
 
+# Container / orchestrator engines: on the operator's machine they control EVERY container (stop the operator's
+# other services, `run --privileged -v /:/host` = root on the host, `exec` into the lab's internals). Inside a
+# sonata sandbox there is no engine socket, so they simply fail there; gated everywhere.
+_CONTAINER_ENGINES = frozenset({"docker", "podman", "nerdctl", "ctr", "crictl", "kubectl", "docker-compose", "compose",
+                                "helm", "oc", "lxc", "buildah", "k3s", "minikube", "kind"})
+
+
+def _engine_info_only(args: list[str]) -> bool:
+    """`docker --version` / `docker version` / `kubectl version --client` / `--help`: no engine access."""
+    pos = [a for a in args if not a.startswith("-")]
+    flags = {a.split("=", 1)[0].lower() for a in args if a.startswith("-")}
+    if not pos:
+        return bool(flags) and flags <= {"--version", "-v", "--help", "-h"}
+    return pos[0].lower() in ("version", "help") and len(pos) == 1 and \
+        (pos[0].lower() == "help" or flags <= {"--client", "--short", "-o", "--output", "--help", "-h"})
+
+
+def _env_listing(prog: str, args: list[str]) -> bool:
+    """`set` / `export` / `export -p` / `declare -p|-x` / `typeset` with nothing to assign: lists variables."""
+    if prog == "set":
+        return not args
+    pos = [a for a in args if not a.startswith("-")]
+    return not pos
+
+
 def _extra_argv_rules(raw0: str, prog: str, args: list[str], acc: _Acc, ctx: dict) -> None:
     """Gaps closed on top of the per-program rules (all POSIX segments; cmd/PowerShell reuse _classify_argv)."""
     if _downloaded(acc, raw0) and prog not in _FETCHERS:
@@ -820,6 +865,11 @@ def _extra_argv_rules(raw0: str, prog: str, args: list[str], acc: _Acc, ctx: dic
     if prog in ("nc", "ncat", "netcat", "socat") and any(_LOOPBACK_ARG.search(a) for a in args):
         acc.add("network-exfil", f"relays to a service on this machine ({prog} to a loopback address)",
                 "net-local-relay")
+    if prog in _CONTAINER_ENGINES and not _engine_info_only(args):
+        acc.add("privilege", f"controls a container / orchestrator engine ({prog}) - it can stop, replace or escape "
+                "containers on the operator's machine", "priv-container-engine")
+    if prog == "printenv" or (prog in ("set", "export", "declare", "typeset") and _env_listing(prog, args)):
+        acc.add("credential-access", f"dumps the environment ({prog}) - it can hold tokens / keys", "cred-env-dump")
     if prog in ("awk", "gawk", "mawk", "nawk") and any(_AWK_EXEC.search(a) for a in args):
         acc.add("remote-exec", f"awk program runs shell commands ({prog}: system() / pipe)", "exec-awk-system")
     if ctx.get("via_xargs") and prog in _NET_TOOLS:
@@ -1335,6 +1385,33 @@ _B = r"(?:^|[\s'\"=~/\\(:])"  # a path component boundary
 _CRED_AGENT_CLI = re.compile(_B + r"\.(?:claude|codex|copilot)(?:[\\/]|\.json\b|['\"\s;&|)]|$)", re.I)
 _CRED_SSH = re.compile(_B + r"\.ssh(?:[\\/]|['\"\s;&|)]|$)", re.I)
 _CRED_SONATA = re.compile(r"\bsecret\.key\b|" + _B + r"\.sonata[\\/](?!pentests(?:[\\/]|$))", re.I)
+# The operator's HOME (any shell / OS spelling) followed by a path separator.
+_HOME_PFX = (r"(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE|/home/[^/\s'\"]+|/root|/Users/[^/\s'\"]+|"
+             r"(?:/mnt)?/[a-z]/Users/[^/\s'\"]+|[a-z]:[\\/]+Users[\\/]+[^\\/\s'\"]+)[\\/]+")
+# sonata's own credential locations beyond the data dir: the Claude token file and its config directory.
+_CRED_SONATA_EXTRA = re.compile(
+    r"\$\{?SONATA_CLAUDE_TOKEN_FILE\b|%SONATA_CLAUDE_TOKEN_FILE%|\$env:SONATA_CLAUDE_TOKEN_FILE\b|"
+    r"\bSONATA_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD)\b|"
+    + _HOME_PFX + r"\.config[\\/]+sonata(?:[\\/]|['\"\s;&|)]|$)|\bclaude-token\b", re.I)
+# Other operator credential stores: container registries, kubernetes, cloud CLIs, git / package credentials,
+# browser profiles (cookies, saved passwords).
+_CRED_OPERATOR = re.compile(
+    _HOME_PFX + r"(?:\.docker[\\/]+config\.json|\.kube\b|\.aws\b|\.azure\b|\.config[\\/]+(?:gh|gcloud|hub|"
+    r"google-chrome|chromium|BraveSoftware|microsoft-edge|op)\b|\.netrc\b|_netrc\b|\.git-credentials\b|\.npmrc\b|"
+    r"\.pypirc\b|\.gnupg\b|\.password-store\b|\.mozilla\b|\.vault-token\b|"
+    r"AppData[\\/]+(?:Local|Roaming)[\\/]+(?:Google[\\/]+Chrome|Microsoft[\\/]+Edge|Mozilla[\\/]+Firefox|"
+    r"BraveSoftware|Microsoft[\\/]+Credentials|Microsoft[\\/]+Protect)|"
+    r"Library[\\/]+(?:Application Support[\\/]+(?:Google[\\/]+Chrome|Firefox|Microsoft Edge)|Keychains|Cookies))",
+    re.I)
+_PROC_ENVIRON = re.compile(r"/proc/(?:self|\d+|\*|\$\$|\$\{?\w+\}?|thread-self)/(?:task/\S+/)?environ\b", re.I)
+_PS_ENV_DUMP = re.compile(r"(?:\b(?:get-childitem|gci|dir|ls|get-item)\s+(?:-path\s+)?['\"]?env:[\\/]?['\"]?(?:\s|$|[;|)])|"
+                          r"\[(?:system\.)?environment\]::getenvironmentvariables\s*\(\s*\))", re.I)
+# A container-engine / system control socket (docker.sock, containerd, podman, the Windows docker pipe), a
+# `--unix-socket` HTTP client or DOCKER_HOST / CONTAINER_HOST: talks to the engine without its CLI.
+_ENGINE_SOCKET = re.compile(
+    r"--unix-socket\b|--abstract-unix-socket\b|[\w.-]\.sock\b|\bunix-(?:connect|client):|\bunix://|"
+    r"\b(?:DOCKER|CONTAINER|PODMAN)_HOST\b|\bCONTAINERD_ADDRESS\b|//\./pipe/docker_engine|\\\\\.\\pipe\\docker_engine",
+    re.I)
 _PERSIST_TARGETS = (
     (r"start menu[\\/]+programs[\\/]+startup|shell:(?:common )?startup|\.config[\\/]+autostart|"
      r"library[\\/]+launchagents", "persistence", "writes into an autostart / startup folder",
@@ -1370,6 +1447,33 @@ def _data_dir_rx() -> re.Pattern | None:
     return re.compile(r"[\\/]+".join(parts) + r"(?![\\/]+pentests\b)(?:[\\/]|['\"\s;&|]|$)", re.I)
 
 
+def _token_file_rx() -> re.Pattern | None:
+    """The configured Claude token file path (SONATA_CLAUDE_TOKEN_FILE, resolved), either slash style."""
+    try:
+        import os
+
+        from . import envguard
+
+        raw = (envguard.getenv("SONATA_CLAUDE_TOKEN_FILE") or "").strip()
+        if not raw:
+            return None
+        variants = {raw, os.path.expanduser(raw)}
+        try:
+            from pathlib import Path
+
+            variants.add(str(Path(raw).expanduser().resolve()))
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception:  # noqa: BLE001
+        return None
+    alts = []
+    for v in variants:
+        parts = [re.escape(p) for p in re.split(r"[\\/]+", v) if p]
+        if len(parts) >= 2:
+            alts.append(r"[\\/]+".join(parts))
+    return re.compile("(?:" + "|".join(alts) + r")(?:['\"\s;&|)]|$)", re.I) if alts else None
+
+
 def _host_rules(command: str, acc: _Acc) -> None:
     text = command.replace("\\\\", "\\")
     if _CRED_AGENT_CLI.search(text):
@@ -1378,8 +1482,21 @@ def _host_rules(command: str, acc: _Acc) -> None:
     if _CRED_SSH.search(text):
         acc.add("credential-access", "touches the operator's SSH keys / config (~/.ssh)", "cred-ssh-keys")
     dd = _data_dir_rx()
-    if _CRED_SONATA.search(text) or (dd is not None and dd.search(text)):
-        acc.add("credential-access", "touches sonata's own data (database / secret key)", "cred-sonata-store")
+    tf = _token_file_rx()
+    if _CRED_SONATA.search(text) or _CRED_SONATA_EXTRA.search(text) or (dd is not None and dd.search(text)) or \
+            (tf is not None and tf.search(text)):
+        acc.add("credential-access", "touches sonata's own data (database / secret key / Claude token file)",
+                "cred-sonata-store")
+    if _CRED_OPERATOR.search(text):
+        acc.add("credential-access", "touches the operator's cloud / registry / browser / developer credential "
+                "stores (~/.docker/config.json, ~/.kube, ~/.aws, ~/.config/gh, ~/.netrc, browser profiles, ...)",
+                "cred-operator-secrets")
+    if _PROC_ENVIRON.search(text) or _PS_ENV_DUMP.search(text):
+        acc.add("credential-access", "dumps the environment (/proc/*/environ, env:) - it can hold tokens / keys",
+                "cred-env-dump")
+    if _ENGINE_SOCKET.search(text):
+        acc.add("privilege", "talks to a container-engine / system socket (docker.sock, --unix-socket, DOCKER_HOST) "
+                "- full control of the operator's containers", "priv-container-socket")
     for pat, cat, why, rid in _PERSIST_TARGETS:
         if re.search(_WRITE_VERB + r"\s*['\"]?[^;&|\n]*?(?:" + pat + ")", text, re.I):
             acc.add(cat, why, rid)
@@ -1468,3 +1585,187 @@ LOCAL_COPY_HINT = (
     "Do NOT start or run a local copy of the target application (python app.py, flask run, a copied app on "
     "another port): it is not the target, its loopback port is out of scope, and its output is not evidence. "
     "Validate against the in-scope target, or record the finding as needs-info with what would prove it.")
+
+
+# --------------------------------------------------------------------------------------------------
+# File operands of a shell command (for file_guard.shell_verdicts: reads / writes OUTSIDE the pentest workspace).
+# Deliberately narrow: only obvious file programs, only operands that LOOK like a path that can leave the
+# workspace (absolute, ~, $HOME, a drive letter, or containing ..). Relative names stay in the workspace.
+# --------------------------------------------------------------------------------------------------
+_READ_PROGS = frozenset({"cat", "tac", "less", "more", "head", "tail", "nl", "strings", "xxd", "od", "hexdump",
+                         "base64", "base32", "md5sum", "sha1sum", "sha256sum", "sha512sum", "wc", "sort", "uniq",
+                         "cut", "diff", "cmp", "jq", "yq", "bat", "batcat", "file", "zcat", "zless", "bzcat",
+                         "xzcat", "column", "iconv", "openssl", "type", "get-content", "gc", "select-string"})
+_GREP_PROGS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "zgrep"})
+_ARCHIVE_PROGS = frozenset({"tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz",
+                            "zstd", "rar", "unrar", "cpio"})
+_COPY_PROGS = frozenset({"cp", "mv", "install", "rsync", "scp", "ln", "copy-item", "cpi", "move-item", "mi"})
+_WRITE_PROGS = frozenset({"tee", "touch", "mkdir", "rm", "rmdir", "unlink", "shred", "truncate", "chmod", "chown",
+                          "chgrp", "set-content", "add-content", "out-file", "remove-item", "ri", "new-item"})
+# option → (takes a value, the value is a write)
+_PATH_OPTS: dict[str, dict[str, bool]] = {
+    "curl": {"-o": True, "--output": True, "-T": False, "--upload-file": False, "-K": False, "--config": False,
+             "-b": False, "--cookie": False, "-c": True, "--cookie-jar": True, "-E": False, "--cert": False,
+             "--key": False},
+    "wget": {"-O": True, "--output-document": True, "-o": True, "--output-file": True, "-i": False,
+             "--input-file": False, "-P": True, "--directory-prefix": True, "--post-file": False,
+             "--body-file": False, "--load-cookies": False, "--save-cookies": True},
+    "nmap": {"-iL": False, "-oN": True, "-oX": True, "-oG": True, "-oA": True, "-oS": True},
+    "tar": {"-C": True, "--directory": True, "-f": False, "--file": False, "-T": False, "--files-from": False},
+    "unzip": {"-d": True},
+    "ssh": {"-i": False, "-F": False},
+    "scp": {"-i": False, "-F": False},
+    "rsync": {"-e": False},
+    "sqlmap": {"-r": False, "--output-dir": True},
+    "ffuf": {"-w": False, "-o": True, "-request": False},
+    "gobuster": {"-w": False, "-o": True},
+    "hydra": {"-L": False, "-P": False, "-C": False, "-o": True},
+    "openssl": {"-in": False, "-out": True, "-inkey": False},
+}
+_PATHISH = re.compile(r"^(?:/|~|\$\{?HOME\b|\$\{?[A-Z_][A-Z0-9_]*\}?[\\/]|%[A-Za-z_]+%|\$env:|[A-Za-z]:[\\/]|\.\.(?:[\\/]|$))"
+                      r"|[\\/]\.\.(?:[\\/]|$)")
+_REMOTE_SPEC = re.compile(r"^[^/\\:]+:(?![\\/])|^[^/\\]+@[^/\\]+:")  # scp / rsync host:path (not C:\…)
+
+
+def _pathish(tok: str) -> bool:
+    t = tok.strip().strip("'\"")
+    if not t or "://" in t or "__SUBST__" in t or _REMOTE_SPEC.match(t):
+        return False
+    return bool(_PATHISH.search(t))
+
+
+def _redirect_ops(argv: list[str]) -> tuple[list[str], list[tuple[str, bool]]]:
+    """Split shell redirections off an argv: (remaining argv, [(path, is_write)])."""
+    rest: list[str] = []
+    out: list[tuple[str, bool]] = []
+    k = 0
+    while k < len(argv):
+        a = argv[k]
+        m = re.fullmatch(r"(\d*|&)(>>?|<)(.*)", a)
+        if m and not m.group(3).startswith("&") and not (m.group(3) == "" and k + 1 >= len(argv)):
+            target = m.group(3) or argv[k + 1]
+            if not m.group(3):
+                k += 1
+            if not target.startswith("&"):
+                out.append((target, m.group(2) != "<"))
+            k += 1
+            continue
+        rest.append(a)
+        k += 1
+    return rest, out
+
+
+def _argv_file_ops(prog: str, args: list[str]) -> list[tuple[str, bool]]:
+    ops: list[tuple[str, bool]] = []
+    opts = _PATH_OPTS.get(prog, {})
+    pos: list[str] = []
+    k = 0
+    while k < len(args):
+        a = args[k]
+        key = a.split("=", 1)[0]
+        if key in opts:
+            if "=" in a:
+                ops.append((a.split("=", 1)[1], opts[key]))
+            elif k + 1 < len(args):
+                ops.append((args[k + 1], opts[key]))
+                k += 1
+            k += 1
+            continue
+        attached = next((o for o in opts if o.startswith("-") and not o.startswith("--") and len(o) == 2
+                         and a.startswith(o) and len(a) > 2 and not a.startswith("--")), None)
+        if attached and prog in ("tar", "curl", "wget") and _pathish(a[2:]):
+            ops.append((a[2:], opts[attached]))
+        elif prog in ("curl",) and a.startswith(("-d", "--data", "-F", "--form")) or (k > 0 and args[k - 1] in (
+                "-d", "--data", "--data-binary", "--data-raw", "--data-urlencode", "-F", "--form")):
+            for m in re.finditer(r"@([^;,\s]+)", a):  # curl -d @file / -F x=@file: uploads a local file
+                ops.append((m.group(1), False))
+        elif prog == "7z" and a.startswith("-o") and len(a) > 2:
+            ops.append((a[2:], True))
+        elif prog == "dd" and a.lower().startswith(("if=", "of=")):
+            ops.append((a[3:], a.lower().startswith("of=")))
+        elif not a.startswith("-") or a == "-":
+            pos.append(a)
+        k += 1
+    if prog in _GREP_PROGS:
+        pat_given = any(x in ("-e", "-f", "--regexp", "--file") or x.startswith(("--regexp=", "--file="))
+                        for x in args)
+        pos = pos if pat_given else pos[1:]
+        ops += [(p, False) for p in pos]
+    elif prog == "find":
+        starts = []
+        for a in args:
+            if a.startswith("-") or a in ("(", "!", ")"):
+                break
+            starts.append(a)
+        ops += [(p, False) for p in starts]
+    elif prog in ("sed", "awk", "gawk", "mawk"):
+        script_given = any(x in ("-e", "-f", "--expression", "--file") for x in args)
+        files = pos if script_given else pos[1:]
+        in_place = prog == "sed" and any(x == "--in-place" or re.fullmatch(r"-[a-zA-Z]*i\S*", x) for x in args)
+        ops += [(p, in_place) for p in files]
+    elif prog in _READ_PROGS:
+        ops += [(p, False) for p in pos]
+    elif prog in _COPY_PROGS:
+        if pos:
+            ops += [(p, prog in ("mv", "move-item", "mi")) for p in pos[:-1]] + [(pos[-1], True)]
+    elif prog in _WRITE_PROGS:
+        ops += [(p, True) for p in pos if not re.fullmatch(r"[0-7]{3,4}|[ugoa]*[+=-][rwxXst]+|\d+[kKmMgG]?", p)
+                or prog not in ("chmod", "truncate")]
+    elif prog in _ARCHIVE_PROGS:
+        ops += [(p, False) for p in pos if not re.fullmatch(r"[a-zA-Z]+", p) or prog != "7z"]
+    return ops
+
+
+def file_operands(command: str, *, depth: int = 0) -> list[tuple[str, bool]]:
+    """[(path, is_write)] of the obvious file operands in a POSIX shell command that could leave the workspace
+    (see the section comment). Never raises; an unparseable command yields what could be read (the policy
+    classifier escalates the rest)."""
+    from . import script_scan as _ss
+
+    out: list[tuple[str, bool]] = []
+    if depth > _MAX_DEPTH or not isinstance(command, str) or not command.strip():
+        return out
+    try:
+        texts = _ss.shell_texts(command)
+    except Exception:  # noqa: BLE001
+        texts = [command]
+    for text in texts:
+        try:
+            segs, subs = _lex(_ss.normalize_windows_paths(text))
+        except Exception:  # noqa: BLE001
+            continue
+        for sub in subs:
+            out += file_operands(sub, depth=depth + 1)
+        env: dict[str, str | None] = {}
+        for seg in segs:
+            try:
+                argv = _apply_env(_split_argv(seg.text), env)
+            except Exception:  # noqa: BLE001
+                continue
+            argv, redirs = _redirect_ops(argv)
+            out += redirs
+            try:
+                eff = _strip_wrappers(list(argv), _Acc(), {"depth": depth, "platform": "linux"}) or []
+            except Exception:  # noqa: BLE001
+                eff = []
+            if not eff:
+                continue
+            prog, args = _base(eff[0]), eff[1:]
+            if prog in _SHELLS:
+                for k, a in enumerate(args):
+                    if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a) and k + 1 < len(args):
+                        out += file_operands(args[k + 1], depth=depth + 1)
+                        break
+                continue
+            if prog == "find":
+                for k, a in enumerate(args):
+                    if a in ("-exec", "-execdir", "-ok", "-okdir"):
+                        inner = []
+                        for b in args[k + 1:]:
+                            if b in (";", "\\;", "+"):
+                                break
+                            inner.append(b)
+                        if inner:
+                            out += [(p, w) for p, w in _argv_file_ops(_base(inner[0]), inner[1:]) if p != "{}"]
+            out += _argv_file_ops(prog, args)
+    return [(p.strip().strip("'\""), w) for p, w in out if _pathish(p)]

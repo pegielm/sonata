@@ -1407,6 +1407,25 @@ def full_control_session(session_id: str | None) -> bool:
     return bool(session_id) and str(session_id) in _FULL_CONTROL_SESSIONS
 
 
+# ---- sessions whose SHELL runs inside ANY sonata Docker sandbox (full control or not) ----
+# Same provenance rule as above (set by the adapter where it picks host vs container). The gate then skips the
+# HOST-path checks for shell file operands (file_guard.shell_verdicts): the container's paths are not the host's.
+_SANDBOXED_SESSIONS: set[str] = set()
+
+
+def set_sandboxed_session(session_id: str | None, on: bool) -> None:
+    if not session_id:
+        return
+    if on:
+        _SANDBOXED_SESSIONS.add(str(session_id))
+    else:
+        _SANDBOXED_SESSIONS.discard(str(session_id))
+
+
+def sandboxed_session(session_id: str | None) -> bool:
+    return bool(session_id) and (str(session_id) in _SANDBOXED_SESSIONS or full_control_session(session_id))
+
+
 # ---- worker visibility (GET /api/pentests/{pid}/sandbox) ----
 _WORKERS: dict[str, dict[str, dict]] = {}
 
