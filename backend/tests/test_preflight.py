@@ -41,6 +41,16 @@ def test_targets_unparseable_and_duplicate():
     assert any(c["id"] == "targets.unparseable" and c["level"] == "warn" for c in out)
 
 
+def test_primary_target_also_listed_in_targets_is_not_a_duplicate():
+    # the UI keeps the primary target as targets[0] as well as target_address
+    out = preflight.check_targets({"mode": "pentest", "target_address": "http://127.0.0.1:5000",
+                                   "targets": ["http://127.0.0.1:5000"]})
+    assert not any(c["id"] == "targets.duplicate" for c in out)
+    out = preflight.check_targets({"mode": "pentest", "target_address": "http://127.0.0.1:5000",
+                                   "targets": ["http://127.0.0.1:5000", "127.0.0.1:5000"]})
+    assert any(c["id"] == "targets.duplicate" for c in out)  # a different spelling of it still is
+
+
 # ---------------- scope ----------------
 def test_scope_empty_on_unattended_run():
     bb = preflight.check_scope({"mode": "bugbounty", "autonomy": "autonomous", "target_address": "x.com"})

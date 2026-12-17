@@ -308,6 +308,7 @@ async def _run_engagement(cfg: EngageConfig, log: "_Logger", start: float, run: 
     from .state import PENTESTS, _outputs_dir, bus
 
     launch = _LAUNCH_OVERRIDE or orch.launch_agent
+    _load_providers()
 
     if cfg.approve == "all":
         log("!!! --approve all: EVERY permission request will be auto-approved (destructive actions included) !!!")
@@ -902,6 +903,21 @@ def _safe_list(fn: Callable[[], list[dict]]) -> list[dict]:
         return fn() or []
     except Exception:
         return []
+
+
+def _load_providers() -> None:
+    """Load the saved AI connections (Settings → Connections) into the in-memory registry, as the server does at
+    startup: `--provider <id>` and preflight look connections up there, and without this an engage run never
+    saw any (preflight: "No OpenAI-compatible connection"). Connections already present are kept."""
+    try:
+        from .db import db
+        from .state import PROVIDERS
+        for pr in db.all("providers"):
+            if pr.get("id"):
+                PROVIDERS.setdefault(pr["id"], pr)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("could not load provider connections")
 
 
 def _load_presets() -> list[dict]:

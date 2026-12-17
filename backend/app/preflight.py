@@ -213,7 +213,9 @@ def check_targets(pentest: dict) -> list[dict]:
     working_dir = (pentest.get("working_dir") or "").strip()
     raw = [str(t).strip() for t in (pentest.get("targets") or []) if str(t or "").strip()]
     if (pentest.get("target_address") or "").strip():
-        raw = [str(pentest["target_address"]).strip()] + [r for r in raw]
+        # The UI also keeps the primary target as targets[0]: count that entry once, not as its own duplicate.
+        primary = str(pentest["target_address"]).strip()
+        raw = [primary] + [r for r in raw if r != primary]
 
     if mode == "bugbounty" and not targets:
         out.append(_check("targets.none_for_mode", "error", "targets", "No target for bug bounty",

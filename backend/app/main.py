@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 
@@ -824,6 +825,22 @@ async def set_provider_context_window(pid: str, body: ContextWindowBody) -> dict
     return _provider_public(p)
 
 
+_NON_CHAT_MODEL_RE = re.compile(r"whisper|\btts\b|-tts|orpheus|speech|audio|transcri|embed|rerank|guard|moderation|"
+                                r"dall-e|image-gen|stable-diffusion", re.I)
+
+
+def order_models(previous: list[str], live: list[str]) -> list[str]:
+    """The refreshed model list of a connection. Its FIRST entry is the connection's default model, so: the
+    models the operator had listed (still offered) keep their place at the front, then the provider's other
+    models with speech / TTS / guard / embedding ones last — Groq lists whisper first, which became the default
+    agent model and cannot hold a conversation."""
+    live_set = set(live)
+    kept = [m for m in previous if m in live_set]
+    rest = [m for m in live if m not in set(kept)]
+    rest.sort(key=lambda m: bool(_NON_CHAT_MODEL_RE.search(m)))  # stable: provider order within each group
+    return kept + rest
+
+
 async def _probe_openai_models(base_url: str, api_key: str | None) -> list[dict]:
     """GET <base>/models on an OpenAI-compatible endpoint — verifies the key AND returns the live models with
     their metadata ({id, context_window?, max_output_tokens?, effort_supported_levels?, effort_default_level?};
@@ -883,6 +900,8 @@ async def test_provider(pid: str) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}
     if models:  # refresh the stored model list so the dropdowns reflect what's actually available
+        prev = [m.strip() for m in str(p.get("models") or "").split(",") if m.strip()]
+        models = order_models(prev, models)
         p["models"] = ",".join(models)
     if kind in _OPENAI_KINDS:
         from . import provider_models
@@ -890,7 +909,11 @@ async def test_provider(pid: str) -> dict:
         provider_models.store(p, probed)    # per-model windows + max_output_tokens + effort levels
     if models or ctx_windows or p.get("model_meta"):
         db.put("providers", pid, p)
-    sample = next(iter(ctx_windows.items()), None)
+    # Name the window of the connection's default model, else the largest: the provider's first-listed model
+    # may be a speech or guard model (Groq lists whisper first, 448 tokens), which misreads as the chat window.
+    dflt = str(p.get("model") or "")
+    sample = (dflt, ctx_windows[dflt]) if dflt in ctx_windows else \
+        max(ctx_windows.items(), key=lambda kv: kv[1], default=None)
     detail = (f"connection OK - {len(models)} models"
               + (f", context auto {sample[1]:,} ({sample[0]})" if sample else ""))
     return {"ok": True, "detail": detail, "models": models,
@@ -1921,7 +1944,11 @@ def _mount_ui() -> None:
         async def get_response(self, path: str, scope):  # type: ignore[override]
             response = await super().get_response(path, scope)
             if response.status_code == 404:
-                return FileResponse(index)
+                response = FileResponse(index)
+            # index.html names the hashed asset files of THIS build: never let a browser reuse a stale copy
+            # (after an update it kept loading the previous build's CSS/JS). Hashed assets stay cacheable.
+            if not path.startswith("assets/"):
+                response.headers["Cache-Control"] = "no-cache"
             return response
 
     app.mount("/", _SPAStatics(directory=str(ui), html=True), name="ui")

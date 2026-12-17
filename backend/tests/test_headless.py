@@ -549,3 +549,19 @@ def test_orchestrator_mode_taps_the_bus(tmp_path, monkeypatch):
     _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "out"), quiescence_seconds=0.3,
                       orchestrator_mode=True))
     assert "status" in seen and "spawned" in seen
+
+
+def test_engage_loads_saved_connections(monkeypatch):
+    """`--provider <id>` names a connection saved in the database; engage must load them (it never did)."""
+    from app import headless
+    from app.db import db
+    from app.state import PROVIDERS
+
+    monkeypatch.setattr(db, "all", lambda table: [{"id": "conn1", "kind": "openai-compatible", "api_key": "k",
+                                                   "base_url": "https://x/v1"}] if table == "providers" else [])
+    PROVIDERS.pop("conn1", None)
+    try:
+        headless._load_providers()
+        assert PROVIDERS["conn1"]["base_url"] == "https://x/v1"
+    finally:
+        PROVIDERS.pop("conn1", None)

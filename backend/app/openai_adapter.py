@@ -177,6 +177,42 @@ def is_context_length_error(exc: BaseException) -> bool:
     return any(m in t for m in _CTX_ERR_MARKERS)
 
 
+def provider_message(exc: BaseException, limit: int = 300) -> str:
+    """The provider's own error message (``body.error.message``), whitespace-collapsed and without upgrade
+    upsells — the full str(exc) is mostly the SDK's prefix and was cut off before the limit numbers."""
+    body = getattr(exc, "body", None)
+    msg = ""
+    if isinstance(body, dict):
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+    msg = " ".join((msg or str(exc)).split())
+    msg = re.split(r"\s+(?:Need more tokens\?|Upgrade to|Visit https?://)", msg, maxsplit=1)[0]
+    return msg[:limit]
+
+
+_TOO_LARGE_RE = re.compile(r"request too large|request is too large", re.I)
+_PER_MINUTE_RE = re.compile(r"tokens per minute|\btpm\b", re.I)
+_LIMIT_REQ_RE = re.compile(r"limit\s+(\d+)\D+?requested\s+(\d+)", re.I)
+
+
+def request_exceeds_rate_window(exc: BaseException) -> tuple[int, int] | None:
+    """(limit, requested) when ONE request is larger than the provider's per-minute token allowance (Groq's free
+    tier: 413 "Request too large … tokens per minute (TPM): Limit 8000, Requested 8814"). Waiting never helps —
+    the request must shrink, or the plan / model must change. None otherwise."""
+    if not isinstance(exc, openai.APIStatusError):
+        return None
+    t = _exc_text(exc)
+    if not ((exc.status_code == 413 or _TOO_LARGE_RE.search(t)) and _PER_MINUTE_RE.search(t)) \
+            or exc.status_code == 429:
+        return None
+    m = _LIMIT_REQ_RE.search(t)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+class RequestTooLargeForPlanError(RuntimeError):
+    """A single request exceeds the provider's per-minute token allowance, even after compacting."""
+
+
 def is_retryable(exc: BaseException) -> bool:
     """Transient provider failure worth retrying: connection errors/timeouts, a dropped stream, 408/409/429,
     5xx. NOT auth/permission/bad-request (retrying can't fix those) and not an exhausted quota (a 429 that
@@ -1034,13 +1070,30 @@ class OpenAIAgent:
                                         "message": "provider says the context is too long — compacting and retrying"})
                     await self._shrink_context(reason="provider context-length error", force=True)
                     continue
+                too_large = request_exceeds_rate_window(exc)
+                if too_large is not None:
+                    lim, req = too_large
+                    sizes = f" ({req:,} tokens; the limit is {lim:,} per minute)" if lim else ""
+                    if not shrunk:
+                        shrunk = True
+                        await self.publish({"kind": "note", "session_id": self.session_id, "message": (
+                            f"this request is larger than the provider's per-minute token limit{sizes} — "
+                            "compacting and retrying")})
+                        await self._shrink_context(reason="request larger than the per-minute limit", force=True)
+                        continue
+                    raise RequestTooLargeForPlanError(
+                        f"a single request is larger than {self.model}'s per-minute token limit on this provider "
+                        f"plan{sizes}, even after compacting, so it can never be sent. Use a model or plan with a "
+                        "higher per-minute limit.") from exc
                 if not is_retryable(exc) or attempt >= len(delays):
                     raise
                 delay = max(delays[attempt], retry_after_seconds(exc) or 0.0)
                 attempt += 1
+                status = getattr(exc, "status_code", None)
+                what = "rate limited by the provider" if status == 429 else \
+                    f"provider error ({type(exc).__name__})"
                 await self.publish({"kind": "note", "session_id": self.session_id, "message": (
-                    f"provider error ({type(exc).__name__}: {str(exc)[:200]}) — retry {attempt}/{len(delays)} "
-                    f"in {delay:.1f}s")})
+                    f"{what}: {provider_message(exc)} — waiting {delay:.0f}s, retry {attempt}/{len(delays)}")})
                 await asyncio.sleep(delay)
 
     async def _stream_once(self) -> tuple[str, dict[int, dict], str]:
