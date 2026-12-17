@@ -71,7 +71,7 @@ from .claude_adapter import set_auto_approve
 from .db import db
 from .knowledge import knowledge
 from .openai_adapter import OpenAIAgent
-from .live_agents import get as get_live, register as register_live, stop_agent, stop_all_for
+from .live_agents import PAUSED_NOTE, get as get_live, register as register_live, stop_agent, stop_all_for
 from .permissions import broker, cancel_pending_on_stop
 from .orchestration import (
     fork_from_checkpoint as _fork_from_checkpoint,
@@ -829,15 +829,16 @@ _NON_CHAT_MODEL_RE = re.compile(r"whisper|\btts\b|-tts|orpheus|speech|audio|tran
                                 r"dall-e|image-gen|stable-diffusion", re.I)
 
 
-def order_models(previous: list[str], live: list[str]) -> list[str]:
+def order_models(previous: list[str], live: list[str], non_chat: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """The refreshed model list of a connection. Its FIRST entry is the connection's default model, so: the
     models the operator had listed (still offered) keep their place at the front, then the provider's other
     models with speech / TTS / guard / embedding ones last — Groq lists whisper first, which became the default
-    agent model and cannot hold a conversation."""
+    agent model and cannot hold a conversation. `non_chat`: ids the provider's metadata says do not answer in
+    text (OpenRouter lists a music model first); names are matched as a fallback."""
     live_set = set(live)
     kept = [m for m in previous if m in live_set]
     rest = [m for m in live if m not in set(kept)]
-    rest.sort(key=lambda m: bool(_NON_CHAT_MODEL_RE.search(m)))  # stable: provider order within each group
+    rest.sort(key=lambda m: m in non_chat or bool(_NON_CHAT_MODEL_RE.search(m)))  # stable within each group
     return kept + rest
 
 
@@ -901,7 +902,8 @@ async def test_provider(pid: str) -> dict:
         return {"ok": False, "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}
     if models:  # refresh the stored model list so the dropdowns reflect what's actually available
         prev = [m.strip() for m in str(p.get("models") or "").split(",") if m.strip()]
-        models = order_models(prev, models)
+        models = order_models(prev, models, {m["id"] for m in probed if m.get("text_output") is False}
+                              if kind in _OPENAI_KINDS else frozenset())
         p["models"] = ",".join(models)
     if kind in _OPENAI_KINDS:
         from . import provider_models
@@ -1640,6 +1642,8 @@ async def session_interrupt(sid: str) -> dict:
     if agent is not None:
         await agent.interrupt()
         await bus.publish({"kind": "status", "session_id": sid, "state": "paused"})
+        # Say so in the transcript: without it a paused agent just went quiet and looked broken.
+        await bus.publish({"kind": "note", "session_id": sid, "message": PAUSED_NOTE})
     return {"ok": agent is not None}
 
 

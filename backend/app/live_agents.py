@@ -800,6 +800,9 @@ async def stop_all() -> int:
     return len(sids)
 
 
+PAUSED_NOTE = "paused by you - the current turn was stopped. Send a message to continue."
+
+
 async def pause_all() -> int:
     """PAUSE EVERY live session across ALL pentests — INTERRUPT each in-flight turn (kill its running shell,
     cancel the provider call) but keep the session ALIVE and resumable by sending it another turn. This is
@@ -816,6 +819,11 @@ async def pause_all() -> int:
             else:
                 await a.interrupt()  # a runtime without pause() still parks via the shared gate (wait_while_paused)
             n += 1
+            try:
+                from .state import bus
+                await bus.publish({"kind": "note", "session_id": a.session_id, "message": PAUSED_NOTE})
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:
             pass
     return n

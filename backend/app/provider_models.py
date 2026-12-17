@@ -33,6 +33,22 @@ def _int(v: Any) -> int | None:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
 
+def text_output(m: dict) -> bool | None:
+    """Does this model answer in TEXT (so it can run an agent)? From the provider's own metadata where it gives
+    any — OpenRouter: ``architecture.output_modalities`` (["image"], ["audio"] …) or ``architecture.modality``
+    ("text->image"). None when the provider says nothing."""
+    arch = m.get("architecture")
+    if not isinstance(arch, dict):
+        return None
+    outs = arch.get("output_modalities")
+    if isinstance(outs, list) and outs:
+        return "text" in [str(x).lower() for x in outs]
+    modality = str(arch.get("modality") or "")
+    if "->" in modality:
+        return "text" in modality.split("->", 1)[1].lower().split("+")
+    return None
+
+
 def parse_models(payload: Any) -> list[dict]:
     """``/models`` JSON → [{id, context_window?, max_output_tokens?, effort?: {supported_levels?,
     default_level?}}]. Accepts DeepSeek's field names plus a few common aliases, best-effort."""
@@ -56,6 +72,9 @@ def parse_models(payload: Any) -> list[dict]:
                 e["default_level"] = str(eff["default_level"])
             if e:
                 row["effort"] = e
+        tout = text_output(m)
+        if tout is not None:
+            row["text_output"] = tout
         out.append(row)
     return out
 
