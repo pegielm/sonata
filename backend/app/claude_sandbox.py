@@ -1,6 +1,6 @@
 """Run the Claude Code CLI INSIDE a pentest's Docker sandbox (sandbox.py "sandboxed workers").
 
-Mechanism (verified in claude_agent_sdk 0.2.189):
+Mechanism (verified in claude_agent_sdk 0.2.189 and 0.2.198):
   * ``ClaudeSDKClient(options, transport=...)`` accepts a custom Transport (claude_agent_sdk/client.py,
     ``ClaudeSDKClient.__init__`` / ``_connect_inner``: a supplied transport is used instead of the default).
   * We subclass the SDK's own ``SubprocessCLITransport`` (claude_agent_sdk/_internal/transport/subprocess_cli.py)
@@ -37,12 +37,22 @@ log = logging.getLogger("claude_sandbox")
 
 try:  # pragma: no cover - import guard (SDK internals)
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport as _Base
-    from claude_agent_sdk.types import _configure_can_use_tool
     _IMPORT_ERR: Exception | None = None
 except Exception as _e:  # noqa: BLE001
     _Base = object  # type: ignore[assignment,misc]
-    _configure_can_use_tool = None  # type: ignore[assignment]
     _IMPORT_ERR = _e
+
+# The helper ClaudeSDKClient applies to the options of its default transport (routes can_use_tool permission
+# prompts over stdio). It moved between SDK releases, and it is optional here: a missing helper must not
+# disable the transport above (it did, when one import guarded both — SDK 0.2.198).
+_configure_can_use_tool: Callable[[Any], Any] | None = None
+for _mod, _name in (("claude_agent_sdk._internal.permissions", "configure_can_use_tool"),  # >= 0.2.198
+                    ("claude_agent_sdk.types", "_configure_can_use_tool")):              # older releases
+    try:  # pragma: no cover - import guard (SDK internals)
+        _configure_can_use_tool = getattr(__import__(_mod, fromlist=[_name]), _name)
+        break
+    except Exception:  # noqa: BLE001
+        continue
 
 
 def map_strings(obj: Any, fn: Callable[[str], str]) -> Any:
