@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Profile</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<form class="card" method="post" action="/profile">
+  <p><label>Display name <input name="display_name" value="{{ me['display_name'] }}"></label></p>
+  <p><label>Forum signature<br><textarea name="signature" rows="3" cols="60">{{ me['signature'] }}</textarea></label></p>
+  <p><small>Placeholders such as <code>{{ '{{ user.display_name }}' }}</code> are filled in. <a href="/profile/preview">Preview</a></small></p>
+  <button>Save</button>
+</form>
+<form class="card" method="post" action="/profile/avatar" enctype="multipart/form-data">
+  {% if me['avatar'] %}<p><img src="/uploads/{{ me['avatar'] }}" alt="avatar" width="64"></p>{% endif %}
+  <p><label>Avatar (PNG, JPG or GIF) <input type="file" name="avatar"></label></p>
+  <button>Upload</button>
+</form>
+<div class="card"><a href="/account/token">Create an API token</a> <small>for the reporting API (<code>/rest/v1/</code>)</small></div>
+{% endblock %}

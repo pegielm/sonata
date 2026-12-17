@@ -26,6 +26,13 @@ describe("exportUrl", () => {
     expect(exportUrl("p1", "html", { inline: true })).toBe("/api/pentests/p1/export?format=html&inline=true");
   });
 
+  it("confirms an unmasked export explicitly", () => {
+    expect(exportUrl("p1", "markdown", { maskSecrets: false })).toBe(
+      "/api/pentests/p1/export?format=markdown&mask_secrets=false&confirm_unmasked=true",
+    );
+    expect(exportUrl("p1", "markdown", { maskSecrets: true })).toBe("/api/pentests/p1/export?format=markdown&mask_secrets=true");
+  });
+
   it("escapes the pentest id", () => {
     expect(exportUrl("a/b?c", "html")).toBe("/api/pentests/a%2Fb%3Fc/export?format=html");
   });

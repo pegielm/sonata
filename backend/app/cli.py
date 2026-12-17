@@ -3,7 +3,7 @@
     sonata                 # run the backend (http://127.0.0.1:8000)  — the DEFAULT command
     sonata serve           # explicit alias for running the backend (same as `sonata` / `sonata run`)
     sonata --frontend      # also start the Vite frontend dev server (http://localhost:5173)
-    sonata --frontend --open   # ...and open the UI in your browser
+    sonata --frontend --open   # ...and open the UI in your browser (a one-time sign-in link)
     sonata test            # run the backend unit-test suite (pytest) and exit
     sonata audit --outputs <dir>   # mechanical contradiction report over a pentest's outputs/
     sonata doctor          # diagnose the environment (fast, offline; --online tests providers)
@@ -130,6 +130,13 @@ def _run_server(rest: list[str]) -> None:
     except ImportError:
         sys.exit("uvicorn is not installed - run `pip install -e .` in backend/ (or install requirements.txt).")
 
+    # API auth (app.auth): decide this process's token BEFORE anything else is spawned — configure() also
+    # removes SONATA_TOKEN from os.environ, so neither the Vite child nor any agent ever inherits it.
+    from . import auth, envguard
+
+    envguard.quarantine()  # move every credential-looking variable out of os.environ (agents inherit it)
+    auth.configure(args.host, args.port)  # port: so the printed sign-in URL is the real one
+
     frontend_proc: subprocess.Popen | None = None
     if args.frontend:
         fe_dir = _need_repo("--frontend") / "frontend"
@@ -138,20 +145,20 @@ def _run_server(rest: list[str]) -> None:
             subprocess.run("npm install", cwd=fe_dir, shell=True, check=False)
         print("[sonata] starting frontend (Vite) -> http://localhost:5173", flush=True)
         # Tell Vite where the API lives, so `--port` doesn't leave the dev proxy pointing at :8000.
-        fe_env = {**os.environ, "SONATA_BACKEND_PORT": str(args.port)}
+        from .openai_adapter import scrub_env  # lazy: heavy import only when --frontend is used
+
+        fe_env = {**scrub_env(), "SONATA_BACKEND_PORT": str(args.port)}
         frontend_proc = subprocess.Popen("npm run dev", cwd=fe_dir, shell=True, env=fe_env)
 
     if args.open_ui:
-        webbrowser.open("http://localhost:5173" if args.frontend else f"http://{args.host}:{args.port}/docs")
-
-    # Optional API auth wiring (app.auth). Configure it for the bind host before serving; if the module is
-    # absent, this is a no-op.
-    try:
-        from . import auth  # type: ignore
-        if hasattr(auth, "configure"):
-            auth.configure(args.host, args.port)  # port: so the printed login URL is the real one
-    except ImportError:
-        pass
+        # A ONE-TIME sign-in link (sets the session cookie, then redirects to the UI). Through Vite in dev:
+        # the dev server proxies /auth to the backend, so the cookie lands on the dev origin.
+        browse_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
+        if ":" in browse_host and not browse_host.startswith("["):
+            browse_host = f"[{browse_host}]"
+        base = "http://localhost:5173" if args.frontend else f"http://{browse_host}:{args.port}"
+        _open_when_ready(auth.bootstrap_url(base), "localhost" if args.frontend else browse_host.strip("[]"),
+                         5173 if args.frontend else args.port)
 
     # The Codex/Cursor adapters call back into this process over HTTP (agent-tool bridge) and default to
     # :8000 — on a non-default `--port` every bridged tool call would otherwise hit the wrong port.
@@ -163,6 +170,25 @@ def _run_server(rest: list[str]) -> None:
     finally:
         if frontend_proc is not None:
             frontend_proc.terminate()
+
+
+def _open_when_ready(url: str, host: str, port: int, timeout: float = 30.0) -> None:
+    """Open `url` in the browser once host:port accepts connections (the server starts after this call)."""
+    import socket
+    import threading
+    import time
+
+    def _wait_and_open() -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((host, port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.3)
+        webbrowser.open(url)
+
+    threading.Thread(target=_wait_and_open, name="sonata-open", daemon=True).start()
 
 
 def main() -> None:

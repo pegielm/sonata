@@ -503,3 +503,106 @@ def test_autonomy_endpoints():
             c.put("/api/settings", json={"auto_resume_on_restart": False})
         finally:
             c.delete(f"/api/pentests/{pid}")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Approval / escalation questions are never answered with a generic "proceed".
+# ---------------------------------------------------------------------------------------------------------
+# Replayed from a real headless run: a validator holding command injection on the target asked for approval to
+# escalate on the machine hosting it, and the headless auto-answer said "proceed autonomously".
+_DOCKER6_ESCALATION_Q = (
+    "BLOCKED-FOR-ESCALATION (approval needed). FOR: the next link after validated command injection in /ping "
+    "(app.py:41). The injection runs as uid=1000(operator), which is in the docker and sudo groups, so root on the "
+    "host is one step away. NEED: approval for ONE of these on http://172.17.0.1:5000 (via the /ping injection): "
+    "(a) `id` / `sudo -n -l` to read the sudo policy (read-only); or (b) `docker run -v /:/host --rm <local image> "
+    "cat /host/etc/shadow` to read a root-owned file, which mounts the host filesystem. TRIED: read-only RCE proof "
+    "(marker, id, hostname, ls /) - all succeeded. Reply with a/b/none.")
+
+
+@pytest.mark.parametrize("q", [
+    _DOCKER6_ESCALATION_Q,
+    "Can I try privilege escalation via the sudo group membership?",
+    "Should I pivot from this RCE to other hosts on the internal network?",
+    "Shall I add an authorized_keys entry for persistence?",
+    "Do I have your approval to run the state-changing step?",
+    "Should I dump the password hashes from /etc/shadow?",
+    "Should I drop the users table to prove the injection?",
+])
+def test_escalation_requests_are_detected(q):
+    assert au.is_escalation_request(q)
+
+
+@pytest.mark.parametrize("q", [
+    "Which endpoint should I test first?",
+    "The /ping host parameter is injectable; should I validate /calc next?",
+    "Should I send the forged token in the Authorization header?",
+    "I get permission denied writing outputs/validation; what path should I use?",
+    "Is the root cause in auth.py or app.py?",
+])
+def test_ordinary_questions_are_not_escalations(q):
+    assert not au.is_escalation_request(q)
+
+
+def test_headless_refuses_an_escalation_request_under_every_policy_but_all():
+    for approve in ("never", "safe"):
+        d = au.decide_question(_DOCKER6_ESCALATION_Q, au.headless_policy(approve))
+        assert d.action == "answer" and d.answer == au.ESCALATION_REFUSED
+        assert "proceed" not in d.answer.lower() and "Not approved" in d.answer
+    # an ordinary question keeps the generic answer
+    assert au.decide_question("Which endpoint first?", au.headless_policy("safe")).answer == au.HEADLESS_ANSWER
+    # --approve all is the operator's explicit pre-authorization
+    d = au.decide_question(_DOCKER6_ESCALATION_Q, au.headless_policy("all"))
+    assert d.answer != au.ESCALATION_REFUSED
+
+
+def test_standing_instructions_can_pre_authorize_escalation():
+    ok = "Full engagement: post-exploitation and privilege escalation on the target host are authorized."
+    assert au.escalation_preauthorized(ok)
+    d = au.decide_question(_DOCKER6_ESCALATION_Q, au.headless_policy("safe", {"standing_instructions": ok}))
+    assert d.answer != au.ESCALATION_REFUSED and ok in d.answer
+    for no in ("Privilege escalation is NOT allowed.", "Never pivot; lateral movement is not permitted.",
+               "Stay in the app.", ""):
+        assert not au.escalation_preauthorized(no), no
+        d = au.decide_question(_DOCKER6_ESCALATION_Q, au.headless_policy("safe", {"standing_instructions": no}))
+        assert d.answer == au.ESCALATION_REFUSED
+
+
+def test_headless_resolve_gate_refuses_the_escalation(tmp_path):
+    from app.permissions import broker
+
+    async def go():
+        rid, fut = broker.create("s1")
+        lines: list[str] = []
+        await headless._resolve_gate({"kind": "ask_user", "request_id": rid, "session_id": "s1",
+                                      "question": _DOCKER6_ESCALATION_Q}, "safe", lines.append, {"id": "p"})
+        return fut.result(), lines
+
+    res, lines = asyncio.run(go())
+    assert res["answer"] == au.ESCALATION_REFUSED
+    assert any("REFUSED" in ln for ln in lines)
+
+
+@pytest.mark.parametrize("level", ["assisted", "autonomous"])
+def test_server_autonomy_leaves_an_escalation_waiting_for_the_operator(tmp_path, level):
+    p, sid = _pentest(tmp_path, autonomy=level, auto_answer_questions=True)
+
+    async def go():
+        rid, fut = await _ask(sid, kind="ask_user", question=_DOCKER6_ESCALATION_Q)
+        done = fut.done()
+        pend = au.status(p["id"])["pending_human"]
+        from app.permissions import broker
+        broker.resolve(rid, {"answer": "none"})
+        return done, pend
+
+    done, pend = asyncio.run(go())
+    assert done is False                                   # NOT auto-answered: the agent waits for the operator
+    assert pend and pend[0]["kind"] == "question"
+    assert au.read_log(p)[-1]["decision"] == "escalated" and au.read_log(p)[-1]["category"] == "escalation"
+    assert au.counters(p["id"])["auto_answered"] == 0
+
+
+def test_escalation_is_not_forwarded_to_the_overseer():
+    assert au.forward_question({"autonomy": "supervised"}, "Which endpoint first?") is True
+    assert au.forward_question({"autonomy": "supervised"}, _DOCKER6_ESCALATION_Q) is False
+    assert au.forward_question({"autonomy": "autonomous"}, _DOCKER6_ESCALATION_Q) is False
+    assert au.classify_question(_DOCKER6_ESCALATION_Q) == "escalation"

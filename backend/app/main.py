@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 
@@ -70,7 +71,7 @@ from .claude_adapter import set_auto_approve
 from .db import db
 from .knowledge import knowledge
 from .openai_adapter import OpenAIAgent
-from .live_agents import get as get_live, register as register_live, stop_agent, stop_all_for
+from .live_agents import PAUSED_NOTE, get as get_live, register as register_live, stop_agent, stop_all_for
 from .permissions import broker, cancel_pending_on_stop
 from .orchestration import (
     fork_from_checkpoint as _fork_from_checkpoint,
@@ -103,6 +104,11 @@ async def _lifespan(_app: FastAPI):
     """App lifespan (replaces the deprecated `@app.on_event` startup/shutdown pair). Order matters:
     startup restores state then starts the transcript writer; shutdown drains it. The two steps are
     plain module-level coroutines defined further down (resolved at call time, not import time)."""
+    from . import auth as _auth, envguard as _envguard
+
+    if not _auth.testing():  # (the unit tests monkeypatch env vars per test; they test envguard directly)
+        _envguard.quarantine()  # credentials leave os.environ before any agent / shell can be spawned
+    _auth.startup()  # decide the API token now (prints the sign-in URL) — a no-op after cli's configure()
     await _restore_state()
     # Autonomy: the opt-in `auto_resume_on_restart` pass (a no-op by default; the watchdog itself starts
     # lazily, only when an assisted/autonomous pentest launches an agent).
@@ -112,6 +118,9 @@ async def _lifespan(_app: FastAPI):
         await _autonomy.startup()
     except Exception:
         log.exception("autonomy startup failed")
+    from . import notify as _notify
+
+    _notify.start()  # operator webhook tap on the event bus (a no-op per event while notifications are off)
     try:
         yield
     finally:
@@ -125,18 +134,24 @@ async def _lifespan(_app: FastAPI):
         from . import browser_tool, budget  # headless Chromium contexts; persist usage totals
 
         for _cleanup in (_autonomy.shutdown, target_manager.shutdown, sandbox.shutdown, browser_tool.shutdown,
-                         budget.shutdown):
+                         budget.shutdown, _notify.shutdown):
             try:
                 await _cleanup()
             except Exception:
                 log.exception("shutdown cleanup failed: %s", getattr(_cleanup, "__module__", _cleanup))
 
 
-app = FastAPI(title="sonata — pentest orchestration", lifespan=_lifespan)
+# Interactive API docs (/docs, /redoc) load their JS/CSS from a public CDN, so they are OFF unless the
+# operator opts in with SONATA_API_DOCS=1. /openapi.json (behind auth like every route) stays available.
+_API_DOCS = (os.environ.get("SONATA_API_DOCS") or "").strip().lower() in ("1", "true", "yes")
+app = FastAPI(title="sonata — pentest orchestration", lifespan=_lifespan,
+              docs_url="/docs" if _API_DOCS else None, redoc_url="/redoc" if _API_DOCS else None)
+
+from .auth import dev_origins as _auth_dev_origins  # noqa: E402
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=sorted(_auth_dev_origins()),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -416,7 +431,7 @@ async def list_roles() -> list[dict]:
 
 @app.get("/api/pentests")
 async def list_pentests() -> list[dict]:
-    return list(PENTESTS.values())
+    return [public_pentest(p) for p in PENTESTS.values()]
 
 
 @app.get("/api/pentests/{pid}")
@@ -455,9 +470,30 @@ def _scope_warning(pentest: dict) -> str | None:
             "('exclude X' / 'Out of scope: X') — on their own line or sentence.")
 
 
+# target_env values are write-only (like provider keys): the API shows the KEYS, never the values. A PUT
+# that sends a value back as this placeholder keeps the stored value.
+ENV_MASK = "********"
+
+
+def public_pentest(pentest: dict) -> dict:
+    env = pentest.get("target_env")
+    if isinstance(env, dict) and env:
+        return {**pentest, "target_env": {k: ENV_MASK for k in env}}
+    return pentest
+
+
+def _keep_masked_env(new: dict, old: dict | None) -> None:
+    env = new.get("target_env")
+    if not isinstance(env, dict):
+        return
+    prev = (old or {}).get("target_env") or {}
+    new["target_env"] = {k: (prev.get(k, "") if v == ENV_MASK else v) for k, v in env.items()}
+
+
 def _with_scope_warning(pentest: dict) -> dict:
     w = _scope_warning(pentest)
-    return {**pentest, "scope_warning": w} if w else pentest
+    out = public_pentest(pentest)
+    return {**out, "scope_warning": w} if w else out
 
 
 @app.post("/api/pentests")
@@ -501,7 +537,9 @@ async def update_pentest(pid: str, body: PentestBody) -> dict:
     old_base = _outputs_dir(PENTESTS[pid])
     from . import preflight as _pf
     auth_before = _pf.auth_snapshot(PENTESTS[pid])
-    PENTESTS[pid] = {"id": pid, **body.model_dump(), "agents": agents, "status": status, **keep}
+    new = {"id": pid, **body.model_dump(), "agents": agents, "status": status, **keep}
+    _keep_masked_env(new, PENTESTS[pid])
+    PENTESTS[pid] = new
     _pf.invalidate_authorization(PENTESTS[pid], auth_before)
     if _is_managed_dir(old_base):  # working_dir changed away from the app-owned dir → migrate runtime files
         from . import relocate
@@ -787,6 +825,23 @@ async def set_provider_context_window(pid: str, body: ContextWindowBody) -> dict
     return _provider_public(p)
 
 
+_NON_CHAT_MODEL_RE = re.compile(r"whisper|\btts\b|-tts|orpheus|speech|audio|transcri|embed|rerank|guard|moderation|"
+                                r"dall-e|image-gen|stable-diffusion", re.I)
+
+
+def order_models(previous: list[str], live: list[str], non_chat: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """The refreshed model list of a connection. Its FIRST entry is the connection's default model, so: the
+    models the operator had listed (still offered) keep their place at the front, then the provider's other
+    models with speech / TTS / guard / embedding ones last — Groq lists whisper first, which became the default
+    agent model and cannot hold a conversation. `non_chat`: ids the provider's metadata says do not answer in
+    text (OpenRouter lists a music model first); names are matched as a fallback."""
+    live_set = set(live)
+    kept = [m for m in previous if m in live_set]
+    rest = [m for m in live if m not in set(kept)]
+    rest.sort(key=lambda m: m in non_chat or bool(_NON_CHAT_MODEL_RE.search(m)))  # stable within each group
+    return kept + rest
+
+
 async def _probe_openai_models(base_url: str, api_key: str | None) -> list[dict]:
     """GET <base>/models on an OpenAI-compatible endpoint — verifies the key AND returns the live models with
     their metadata ({id, context_window?, max_output_tokens?, effort_supported_levels?, effort_default_level?};
@@ -846,6 +901,9 @@ async def test_provider(pid: str) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}
     if models:  # refresh the stored model list so the dropdowns reflect what's actually available
+        prev = [m.strip() for m in str(p.get("models") or "").split(",") if m.strip()]
+        models = order_models(prev, models, {m["id"] for m in probed if m.get("text_output") is False}
+                              if kind in _OPENAI_KINDS else frozenset())
         p["models"] = ",".join(models)
     if kind in _OPENAI_KINDS:
         from . import provider_models
@@ -853,7 +911,11 @@ async def test_provider(pid: str) -> dict:
         provider_models.store(p, probed)    # per-model windows + max_output_tokens + effort levels
     if models or ctx_windows or p.get("model_meta"):
         db.put("providers", pid, p)
-    sample = next(iter(ctx_windows.items()), None)
+    # Name the window of the connection's default model, else the largest: the provider's first-listed model
+    # may be a speech or guard model (Groq lists whisper first, 448 tokens), which misreads as the chat window.
+    dflt = str(p.get("model") or "")
+    sample = (dflt, ctx_windows[dflt]) if dflt in ctx_windows else \
+        max(ctx_windows.items(), key=lambda kv: kv[1], default=None)
     detail = (f"connection OK - {len(models)} models"
               + (f", context auto {sample[1]:,} ({sample[0]})" if sample else ""))
     return {"ok": True, "detail": detail, "models": models,
@@ -919,7 +981,15 @@ def _settings_with_shells() -> dict:
     # workspace_path_example}, so the UI only offers installed ones, plus the default + enabled list.
     from . import operator_shell as _opsh
     rep = _opsh.shells_report()
-    return {**SETTINGS, "shells": rep["available"], "shell_default": rep["default"],
+    from . import notify as _notify
+    from . import research as _research
+    from . import claude_auth as _claude_auth
+    # The notification webhook URL, the research keys and the Claude token are secrets: the API returns only
+    # whether each is set.
+    return {**SETTINGS, "notify": _notify.public_view(SETTINGS), "research": _research.public_view(SETTINGS),
+            "claude": _claude_auth.public_view(SETTINGS),
+            "shells": rep["available"],
+            "shell_default": rep["default"],
             "enabled_shells": [s["kind"] for s in rep["shells"]]}
 
 
@@ -962,8 +1032,39 @@ async def update_settings(body: SettingsBody) -> dict:
             raise HTTPException(status_code=422, detail=f"unknown shell(s): {', '.join(bad)} "
                                 f"(allowed: {', '.join(sorted(valid))})")
         SETTINGS["agent_shells"] = cleaned or ["auto"]
+    notify_patch = getattr(body, "notify", None)
+    if notify_patch is not None:
+        from . import notify as _notify
+        try:
+            SETTINGS["notify"] = _notify.merge_update(SETTINGS.get("notify"), notify_patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    research_patch = getattr(body, "research", None)
+    if research_patch is not None:
+        from . import research as _research
+        try:
+            SETTINGS["research"] = _research.merge_update(SETTINGS.get("research"), research_patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    claude_patch = getattr(body, "claude", None)
+    if claude_patch is not None:
+        from . import claude_auth as _claude_auth
+        try:
+            SETTINGS["claude"] = _claude_auth.merge_update(SETTINGS.get("claude"), claude_patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.put("settings", "singleton", SETTINGS)
     return _settings_with_shells()
+
+
+@app.post("/api/settings/notify/test")
+async def test_notification() -> dict:
+    """Send one test message to the configured webhook (even while notifications are switched off)."""
+    from . import notify as _notify
+
+    msg = _notify.build_message("test", "", title="Test notification from sonata",
+                                detail="If you can read this, notifications reach you.")
+    return await _notify.send(msg, force=True)
 
 
 async def _restore_state() -> None:  # startup — called by `_lifespan` (defined above `app`)
@@ -1476,6 +1577,16 @@ async def session_message(sid: str, body: SessionMessageBody) -> dict:
     await bus.publish({"kind": "user_text", "session_id": sid, "text": body.text,
                        "context": body.context,
                        "pentest_id": getattr(agent, "pentest_id", None)})
+    # A question of this session is WAITING for the operator (ask_user, a setup consent question): the message IS
+    # the answer. Queuing it as a new turn instead left the agent blocked on the question — and a setup session
+    # ended without the operator's answer ever reaching it.
+    if not body.interrupt and body.context is None:
+        from .state import OPEN_QUESTIONS
+
+        open_q = [r for r in OPEN_QUESTIONS.get(sid, []) if broker.is_pending(r)]
+        OPEN_QUESTIONS[sid] = open_q
+        if open_q and broker.resolve(open_q[-1], {"allow": True, "message": None, "answer": body.text}):
+            return {"ok": True, "answered": open_q[-1]}
     text = body.text
     if body.context is not None:
         context_label = "live pentest state and attached context" if agent.kind == "overseer" else "operator-attached pentest context"
@@ -1531,6 +1642,8 @@ async def session_interrupt(sid: str) -> dict:
     if agent is not None:
         await agent.interrupt()
         await bus.publish({"kind": "status", "session_id": sid, "state": "paused"})
+        # Say so in the transcript: without it a paused agent just went quiet and looked broken.
+        await bus.publish({"kind": "note", "session_id": sid, "message": PAUSED_NOTE})
     return {"ok": agent is not None}
 
 
@@ -1835,7 +1948,11 @@ def _mount_ui() -> None:
         async def get_response(self, path: str, scope):  # type: ignore[override]
             response = await super().get_response(path, scope)
             if response.status_code == 404:
-                return FileResponse(index)
+                response = FileResponse(index)
+            # index.html names the hashed asset files of THIS build: never let a browser reuse a stale copy
+            # (after an update it kept loading the previous build's CSS/JS). Hashed assets stay cacheable.
+            if not path.startswith("assets/"):
+                response.headers["Cache-Control"] = "no-cache"
             return response
 
     app.mount("/", _SPAStatics(directory=str(ui), html=True), name="ui")
@@ -1864,5 +1981,7 @@ from .preflight_api import router as _preflight_router  # noqa: E402 — POST /a
 app.include_router(_preflight_router)  # before the UI mount
 from .setup_api import router as _setup_router  # noqa: E402 — POST .../activate, POST /api/pentests/setup
 app.include_router(_setup_router)  # before the UI mount
+from .traffic_api import router as _traffic_router  # noqa: E402 — GET .../traffic[/{eid}], POST .../replay
+app.include_router(_traffic_router)  # before the UI mount
 
 _mount_ui()

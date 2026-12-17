@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Pentest, Session } from "../types";
 import { store } from "../store";
 import { allowRule, resolvePermission } from "../ws";
@@ -82,7 +83,10 @@ export function ApprovalsDrawer({ pentest, sessions, onClose }: { pentest: Pente
 
   const chosen = queue.filter((a) => selected.has(a.id));
 
-  return (
+  // Portalled to <body>: the drawer is opened from the app bar, whose backdrop-filter / container-type make it
+  // the containing block of `position: fixed` descendants — rendered in place, the overlay was only as tall as
+  // the bar and clipped the whole list.
+  return createPortal(
     <div className="modal-overlay aq-overlay" onMouseDown={onClose}>
       <aside
         ref={ref}
@@ -162,7 +166,7 @@ export function ApprovalsDrawer({ pentest, sessions, onClose }: { pentest: Pente
                         Approve all {siblings} with this rule
                       </Button>
                     )}
-                    {a.ruleId && !allowed.has(a.ruleId) && (
+                    {a.ruleId && a.allowlistable && !allowed.has(a.ruleId) && (
                       <Button size="sm" variant="ghost" disabled={working} onClick={() => void alwaysAllow(a)} title="Stop asking for this rule in this pentest">
                         Always allow this rule
                       </Button>
@@ -177,6 +181,7 @@ export function ApprovalsDrawer({ pentest, sessions, onClose }: { pentest: Pente
           <p className="aq-foot"><Icon name="warning" size={12} /> Approving runs the request as shown. Deny tells the agent to find another way.</p>
         )}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

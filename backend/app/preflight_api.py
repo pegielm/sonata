@@ -66,4 +66,12 @@ async def preflight_apply(pid: str, body: PreflightApplyBody) -> dict:
     preflight.invalidate_authorization(pentest, auth_before)
     db.put("pentests", pid, pentest)
     checks = preflight.run_static(pentest)
-    return {"pentest": pentest, **_result(checks)}
+    return {"pentest": _public(pentest), **_result(checks)}
+
+
+def _public(pentest: dict | None) -> dict | None:
+    """target_env values are write-only (main.public_pentest)."""
+    if not isinstance(pentest, dict):
+        return pentest
+    env = pentest.get("target_env")
+    return {**pentest, "target_env": {k: "********" for k in env}} if isinstance(env, dict) and env else pentest

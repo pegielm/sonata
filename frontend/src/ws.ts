@@ -325,6 +325,8 @@ export interface PentestInput {
   targets?: string[]; // every in-scope application (target_address stays the primary)
   max_turns?: number; // per-turn step cap for pipeline agents; absent = per-role default
   http_write_policy?: "ask" | "in-scope" | "always-ask"; // assisted/autonomous POST/PUT/PATCH; absent = "in-scope"
+  noise_profile?: "off" | "quiet" | "balanced" | "aggressive"; // target pacing; absent = "off"
+  allow_internet_research?: boolean; // public-internet research tools (never the target); absent = on
   auto_approve_out_of_scope?: boolean; // auto-approve out-of-scope destinations (independent of risky)
   auto_answer_questions?: boolean; // answer agents' questions automatically; absent = on at autonomous only
   access_notes?: string;
@@ -338,6 +340,7 @@ export interface PentestInput {
   sandbox?: "off" | "docker";
   sandbox_image?: string;
   sandbox_network?: "bridge" | "none" | "host";
+  sandbox_full_control?: boolean; // Docker only: agents run as root in the container (lowers safety)
   target_start_cmd?: string;
   target_stop_cmd?: string;
   target_cwd?: string;
@@ -380,10 +383,10 @@ export interface PentestInput {
 const PENTEST_FIELDS = [
   "name", "product", "objective", "target_type", "target_address", "targets", "max_turns", "access_notes", "working_dir", "mode",
   "scope", "depth", "flag_format", "flag_gate", "auto_proceed", "sandbox", "sandbox_image", "sandbox_network",
-  "target_start_cmd", "target_stop_cmd", "target_cwd", "target_health_url", "target_health_tcp", "target_ready_timeout",
+  "sandbox_full_control", "target_start_cmd", "target_stop_cmd", "target_cwd", "target_health_url", "target_health_tcp", "target_ready_timeout",
   "target_env", "skeptic", "max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget",
   "time_budget_min", "autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope",
-  "auto_answer_questions", "http_write_policy", "watchdog", "gap_fill", "stall_timeout_s", "auto_launch_cap",
+  "auto_answer_questions", "http_write_policy", "noise_profile", "allow_internet_research", "watchdog", "gap_fill", "stall_timeout_s", "auto_launch_cap",
   "sandbox_strict", "max_validators_per_parent", "max_validations_per_finding", "max_agents_per_role", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget",
   "orchestrator_gates_helpers", "helper_token_budget", "helper_max_steps", "helper_max_active", "helper_max_total",
   "status",
@@ -581,6 +584,9 @@ export async function saveSettings(settings: {
   auto_resume_on_restart?: boolean;
   powershell_tool?: boolean;
   agent_shells?: string[];
+  notify?: NotifyPatch;
+  research?: ResearchPatch;
+  claude?: ClaudeTokenPatch;
 }) {
   try {
     const res = await api("/api/settings", {
@@ -1590,6 +1596,11 @@ export const startTarget = (pentestId: string) => targetAction(pentestId, "start
 export const stopTarget = (pentestId: string) => targetAction(pentestId, "stop");
 export const restartTarget = (pentestId: string) => targetAction(pentestId, "restart");
 
+import { asTrafficItem, type ReplayResult, type TrafficDetail, type TrafficItem } from "./traffic";
+import type { NotifyPatch } from "./notifySettings";
+import type { ResearchPatch } from "./researchSettings";
+import type { ClaudeTokenPatch } from "./claudeToken";
+
 // ---- Usage, coverage, autonomy, sandbox status, lessons, retest ----
 import type {
   AutonomyLogEntry,
@@ -1599,6 +1610,7 @@ import type {
   PentestUsage,
   RetestResult,
   SandboxStatus,
+  SandboxBackends,
 } from "./types";
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -1614,9 +1626,28 @@ const REUSE_MS = 1500;
  *  delete can never be served from before it. */
 function api(input: string, init?: RequestInit): Promise<Response> {
   const mutation = !!init?.method && init.method.toUpperCase() !== "GET";
-  if (!mutation) return fetch(input, init);
+  if (!mutation) return fetch(input, init).then(checkAuth);
   invalidateGets();
-  return fetch(input, init).finally(invalidateGets);
+  return fetch(input, withCsrfHeader(init)).then(checkAuth).finally(invalidateGets);
+}
+
+/** The backend refuses a cookie-authenticated state change that lacks this header (a cross-site page cannot
+ *  send a custom header without a CORS preflight the backend never grants). */
+export function withCsrfHeader(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  headers.set("X-Sonata", "1");
+  return { ...init, headers };
+}
+
+let signingIn = false;
+/** A 401 from the API means the session cookie is missing or stale (the backend restarted with a new
+ *  token): send the browser to the sign-in page once. */
+function checkAuth(res: Response): Response {
+  if (res.status === 401 && !signingIn && typeof window !== "undefined" && window.location?.assign) {
+    signingIn = true;
+    window.location.assign("/auth");
+  }
+  return res;
 }
 /** Forget every shared GET answer (exported for tests). */
 export function invalidateGets() {
@@ -1631,7 +1662,7 @@ async function getJson(url: string, fresh = false): Promise<unknown | null> {
   const entry: { promise: Promise<unknown | null>; settledAt: number | null } = { promise: Promise.resolve(null), settledAt: null };
   entry.promise = (async () => {
     try {
-      const res = await fetch(url);
+      const res = checkAuth(await fetch(url));
       if (!res.ok) return null;
       return (await res.json()) as unknown;
     } catch {
@@ -1682,6 +1713,13 @@ export async function loadAutonomy(pentestId: string): Promise<AutonomyStatus | 
 export async function loadAutonomyLog(pentestId: string, limit = 50): Promise<AutonomyLogEntry[] | null> {
   const body = await getJson(pentestUrl(pentestId, `autonomy-log?limit=${limit}`));
   return Array.isArray(body) ? (body.filter(isObject) as AutonomyLogEntry[]) : null;
+}
+
+/** The isolation choices (Host / Docker) with availability + the backend's OS. null = endpoint unavailable. */
+export async function loadSandboxBackends(fresh = true, reprobe = false): Promise<SandboxBackends | null> {
+  const body = await getJson(`/api/sandbox/backends${reprobe ? "?refresh=true" : ""}`, fresh || reprobe);
+  if (!isObject(body) || !Array.isArray((body as { backends?: unknown }).backends)) return null;
+  return body as unknown as SandboxBackends;
 }
 
 /** Sandbox container + per-worker containment. null = endpoint unavailable. */
@@ -2189,4 +2227,65 @@ export async function loadReportCheck(pentestId: string): Promise<ReportIssue[] 
   const body = await getJson(pentestUrl(pentestId, "report/check"));
   if (!isObject(body) || !Array.isArray(body.issues)) return null;
   return body.issues.filter((i) => isObject(i) && typeof i.kind === "string") as unknown as ReportIssue[];
+}
+
+// ---- Traffic: recorded HTTP evidence + operator replay (backend/app/traffic_api.py) ----
+
+/** The pentest's recorded exchanges, newest first. null when the request failed. Not cached: the list grows
+ *  while agents run, and the view polls it. */
+export async function loadTraffic(pentestId: string): Promise<{ items: TrafficItem[]; total: number } | null> {
+  const body = await getJson(pentestUrl(pentestId, "traffic"), true);
+  if (!isObject(body) || !Array.isArray(body.items)) return null;
+  const items = body.items.map(asTrafficItem).filter((x): x is TrafficItem => x !== null);
+  return { items, total: typeof body.total === "number" ? body.total : items.length };
+}
+
+/** One exchange with its request / response text. null when it does not exist or the request failed. */
+export async function loadExchange(pentestId: string, evidenceId: string): Promise<TrafficDetail | null> {
+  const body = await getJson(pentestUrl(pentestId, `traffic/${encodeURIComponent(evidenceId)}`), true);
+  const item = asTrafficItem(body);
+  if (!item || !isObject(body)) return null;
+  return {
+    ...item,
+    request: typeof body.request === "string" ? body.request : "",
+    request_cut: body.request_cut === true,
+    response: typeof body.response === "string" ? body.response : "",
+    response_cut: body.response_cut === true,
+    intact: typeof body.intact === "boolean" ? body.intact : null,
+    redirects: Array.isArray(body.redirects) ? body.redirects.filter((x): x is string => typeof x === "string") : [],
+  };
+}
+
+/** Replay a recorded exchange as the operator. Returns the result, or { failed } with the backend's reason. */
+export async function replayExchange(
+  pentestId: string,
+  evidenceId: string,
+  opts: { confirm?: boolean; headers?: Record<string, string> } = {},
+): Promise<ReplayResult | { failed: string }> {
+  try {
+    const res = await api(pentestUrl(pentestId, `traffic/${encodeURIComponent(evidenceId)}/replay`), jsonPost({
+      confirm: !!opts.confirm,
+      ...(opts.headers && Object.keys(opts.headers).length ? { headers: opts.headers } : {}),
+    }));
+    const data = (await res.json().catch(() => null)) as unknown;
+    if (!res.ok) {
+      const detail = isObject(data) && typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`;
+      return { failed: detail };
+    }
+    return data as ReplayResult;
+  } catch {
+    return { failed: "The backend did not answer." };
+  }
+}
+
+/** Send one test message to the configured notification webhook. */
+export async function testNotification(): Promise<{ ok: boolean; status?: number; error?: string }> {
+  try {
+    const res = await api("/api/settings/notify/test", { method: "POST" });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; status?: number; error?: string } | null;
+    if (!res.ok || !data) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: data.ok === true, status: data.status, error: data.error };
+  } catch {
+    return { ok: false, error: "the backend did not answer" };
+  }
 }

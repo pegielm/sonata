@@ -136,6 +136,14 @@ class FakeContext:
                  "httpOnly": True, "secure": False, "sameSite": "Lax"}]
 
 
+def _unframe(text):
+    """The data between an envelope's open and end markers."""
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("<<untrusted-data:"))
+    end = next(i for i, ln in enumerate(lines) if ln.startswith("<<end-untrusted-data"))
+    return "\n".join(lines[start + 1:end])
+
+
 def _run(bs, args, pentest, tmp_path, approve=None, sid="s1"):
     return asyncio.run(bt.run(args, session_id=sid, pentest_id=pentest["id"], cwd=str(tmp_path), approve=approve,
                               _session=bs))
@@ -146,7 +154,7 @@ def test_dispatcher_actions_with_fake_page(pentest, tmp_path):
     out = _run(bs, {"action": "goto", "url": "http://app.acme.test/"}, pentest, tmp_path)
     assert "→ 200" in out and "http://app.acme.test/home" in out and "evidence br-" in out
     ev_dir = tmp_path / "outputs" / "evidence"
-    [meta_file] = [p for p in ev_dir.iterdir() if p.suffix == ".json"]
+    [meta_file] = [p for p in ev_dir.iterdir() if p.suffix == ".json"]  # goto evidence only (so far)
     meta = json.loads(meta_file.read_text(encoding="utf-8"))
     assert meta["kind"] == "browser_goto" and meta["status"] == 200 and meta["final_url"].endswith("/home")
 
@@ -158,7 +166,9 @@ def test_dispatcher_actions_with_fake_page(pentest, tmp_path):
     content = _run(bs, {"action": "content"}, pentest, tmp_path)
     assert "Welcome" in content and "elided" in content and len(content) < 13_000  # clipped
     assert "<div" in _run(bs, {"action": "html", "selector": "#a"}, pentest, tmp_path)
-    assert json.loads(_run(bs, {"action": "eval", "js": "() => 1"}, pentest, tmp_path)) == {"cookie": "c", "n": 1}
+    ev = _run(bs, {"action": "eval", "js": "() => 1"}, pentest, tmp_path)
+    assert "<<untrusted-data:browser-eval" in ev  # page-derived output is framed as untrusted data
+    assert json.loads(_unframe(ev)) == {"cookie": "c", "n": 1}
     shot = _run(bs, {"action": "screenshot"}, pentest, tmp_path)
     assert "outputs/evidence/br-shot-" in shot and any(p.suffix == ".png" for p in ev_dir.iterdir())
     cookies = json.loads(_run(bs, {"action": "cookies"}, pentest, tmp_path))
@@ -222,7 +232,8 @@ def test_grants_and_registration(tmp_path):
     assert agent_extra.lesson_granted(rd_rep) and not agent_extra.lesson_granted(rd_val)
     assert "propose_lesson" in agent_extra.prompt_hints(rd_rep, "openai")
     assert "browser" in agent_extra.prompt_hints(rd_val, "codex") and '"tool":"browser"' in agent_extra.prompt_hints(rd_val, "codex")
-    assert "browser" not in agent_extra.prompt_hints(rd_val, "copilot")  # not wired there
+    assert "browser" in agent_extra.prompt_hints(rd_val, "copilot")  # wired in copilot_adapter too
+    assert '"tool":"browser"' not in agent_extra.prompt_hints(rd_val, "copilot")  # no bridge example there
 
     from app.openai_adapter import OpenAIAgent
 

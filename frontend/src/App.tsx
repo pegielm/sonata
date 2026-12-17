@@ -29,6 +29,7 @@ import { SolutionView } from "./components/SolutionView";
 // the initial bundle — they load the first time you open their tab. See also DataGraphView (lazy in the
 // data view), which keeps ReactFlow out of the main chunk too.
 const MapView = lazy(() => import("./components/MapView").then((m) => ({ default: m.MapView })));
+const TrafficView = lazy(() => import("./components/TrafficView").then((m) => ({ default: m.TrafficView })));
 const DashboardView = lazy(() => import("./components/DashboardView").then((m) => ({ default: m.DashboardView })));
 import { PentestModal } from "./components/PentestModal";
 import { SetupView } from "./components/SetupView";
@@ -148,6 +149,7 @@ export default function App() {
               {view === "blackboard" && <BlackboardView />}
               {view === "vulns" && <VulnsView />}
               {view === "loot" && <LootView />}
+              {view === "traffic" && <TrafficView />}
               {view === "orchestrator" && <OrchestratorView />}
               {view === "report" && <ReportView />}
               {view === "solution" && <SolutionView />}

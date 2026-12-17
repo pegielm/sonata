@@ -567,6 +567,8 @@ button.ap-count:hover { border-color: var(--border-hover); background: var(--sur
 .shells-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none; }
 .shells-list li { display: grid; grid-template-columns: minmax(160px, max-content) minmax(0, 1fr) max-content; align-items: center; gap: 12px; min-height: 28px; }
 .shells-list li.unavailable { color: var(--text-dim); }
+.shells--compact { margin: 4px 0 12px; }
+.shells--compact .modal-help { margin: 4px 0 6px; }
 .shells-detail { min-width: 0; overflow: hidden; color: var(--text-dim); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; text-overflow: ellipsis; }
 .shells-default { display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); font-size: 12px; cursor: pointer; }
 .tool-shell { flex: 0 0 auto; border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 6px; background: var(--surface-3); color: var(--text-dim); font: 550 11px/18px var(--font-ui); white-space: nowrap; }

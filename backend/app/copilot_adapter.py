@@ -31,7 +31,9 @@ from pydantic import BaseModel, Field
 from copilot import CopilotClient, ToolResult, define_tool
 from copilot.session import PermissionDecisionApproveOnce
 
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note
+from . import envguard as _envguard
+from .claude_adapter import (_AUTO_APPROVE, _SEVERITIES, _escalation_reason, _id_note, hard_deny_reason,
+                             host_protected_reason)
 from . import board as _board
 from . import loot as _loot
 from . import confinement as _conf
@@ -90,7 +92,7 @@ async def list_copilot_models(force: bool = False) -> list[str]:
     if _models_cache is not None and not force:
         return _models_cache
     try:
-        client = CopilotClient(log_level="error")
+        client = CopilotClient(log_level="error", env=_envguard.runtime_env("copilot"))
         await client.start()
         try:
             models = await client.list_models()
@@ -116,7 +118,7 @@ async def probe_copilot() -> list[str]:
     not installed / not logged in) instead of silently falling back — so the caller can report a real
     ok/bad verdict. Refreshes the cache on success."""
     global _models_cache
-    client = CopilotClient(log_level="error")
+    client = CopilotClient(log_level="error", env=_envguard.runtime_env("copilot"))
     await client.start()  # raises if the `copilot` CLI is missing or the user isn't logged in
     try:
         models = await client.list_models()
@@ -261,6 +263,40 @@ class _SpawnSubagent(BaseModel):
     task: str = Field(description="the ONE bounded task for the helper sub-agent")
     context: str = Field("", description="optional extra context / data the helper needs")
     wait: bool = Field(False, description="true = block for the helper's result (bounded); false = return now")
+
+
+class _CveLookup(BaseModel):
+    cve_id: str = Field("", description="one or more CVE ids, e.g. 'CVE-2021-41773 CVE-2021-42013'")
+    cpe: str = Field("", description="a CPE 2.3 string, e.g. cpe:2.3:a:apache:http_server:2.4.49")
+    product: str = Field("", description="product name as in CPE, e.g. http_server, openssh, nginx")
+    vendor: str = Field("", description="optional vendor as in CPE, e.g. apache")
+    version: str = Field("", description="the version you observed, e.g. 2.4.49")
+    package: str = Field("", description="a library/package name (with ecosystem) → OSV.dev")
+    ecosystem: str = Field("", description="OSV ecosystem: PyPI, npm, Maven, Go, crates.io, …")
+    kev_only: bool = Field(False, description="only CVEs known to be exploited in the wild (CISA KEV)")
+    limit: int = Field(10, description="max CVEs to show (max 20)")
+
+
+class _WebSearch(BaseModel):
+    query: str = Field(description="the search query (≤300 chars; never target names or engagement data)")
+    count: int = Field(8, description="number of results (max 10)")
+
+
+class _FetchPage(BaseModel):
+    url: str = Field(description="full http(s) URL of a public page")
+    max_chars: int = Field(20000, description="max characters returned (max 60000)")
+
+
+class _Browser(BaseModel):
+    action: str = Field(description="goto | click | type | select | press | wait_for | back | content | html | "
+                        "eval | screenshot | cookies | console | network")
+    url: str = Field("", description="goto: full http(s) URL")
+    selector: str = Field("", description="CSS/Playwright selector (click, type, select, wait_for, html)")
+    text: str | None = Field(None, description="click: visible text · type: the text to enter")
+    value: str = Field("", description="select: the option value or label to choose")
+    key: str = Field("", description="press: a key name, e.g. Enter")
+    ms: int | None = Field(None, description="wait_for: milliseconds to wait (max 10000)")
+    js: str = Field("", description="eval: a JS expression / arrow function evaluated in the page")
 
 
 class _Empty(BaseModel):
@@ -409,15 +445,19 @@ class CopilotAgent:
             # the SDK spawns [path, *args, --headless, …, --stdio]). SandboxError (strict refusal / Docker
             # missing) is reported below and nothing runs on the host (fail closed).
             self._sbx = _sandbox.cli_plan_for(self.pentest_id, "copilot", self.cwd)
+            _sandbox.set_sandboxed_session(self.session_id, self._sbx is not None)
+            _sandbox.set_full_control_session(self.session_id, bool(self._sbx is not None
+                                                                    and self._sbx.executor.full_control))
+            _cp_env = _envguard.runtime_env("copilot")  # scrubbed env + only Copilot's own GitHub token
             if self._sbx is not None:
                 from copilot import RuntimeConnection
 
                 await asyncio.to_thread(self._sbx.ensure)
                 argv, _ = self._sbx.argv([_sandbox.CLI_SPECS["copilot"].cmd])
-                self._client = CopilotClient(working_directory=self.cwd, log_level="error",
+                self._client = CopilotClient(working_directory=self.cwd, log_level="error", env=_cp_env,
                                              connection=RuntimeConnection.for_stdio(path=argv[0], args=argv[1:]))
             else:
-                self._client = CopilotClient(working_directory=self.cwd, log_level="error")
+                self._client = CopilotClient(working_directory=self.cwd, log_level="error", env=_cp_env)
             await self._client.start()
             if self._sbx is None:
                 from . import proc_tracker
@@ -609,15 +649,42 @@ class CopilotAgent:
         cmd = getattr(request, "full_command_text", "") or ""
         # PermissionRequestUrl carries `.url` (copilot/generated/session_events.py) — scope-checked like WebFetch.
         url = str(getattr(request, "url", "") or "") if str(getattr(request, "kind", "")) == "url" else ""
+        kind = str(getattr(request, "kind", "") or "")
+        # File reads / writes (PermissionRequestRead.path / PermissionRequestWrite.file_name, plus
+        # resolved_path when the SDK gives one): confined like the Claude runtime's native file tools.
+        fpath = ""
+        if kind in ("read", "write") and getattr(self, "_sbx", None) is None:  # in-container paths: the
+            # sandbox's own mounts confine those
+            fpath = str(getattr(request, "resolved_path", None) or getattr(request, "path", None)
+                        or getattr(request, "file_name", None) or "")
+        ftool, finp = ("Write" if kind == "write" else "Read"), {"file_path": fpath}
+        _boxed = getattr(self, "_sbx", None) is not None
+        _cwd = getattr(self, "cwd", None)
+        hard = (hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=_cwd,
+                                 sandboxed=_boxed) if cmd
+                else hard_deny_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id) if url
+                else hard_deny_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd) if fpath else None)
+        if hard:  # never asked, never auto-approved
+            return _deny(f"REFUSED: {hard}")
         if cmd:
             tool = "Bash"
-            reason, inp = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id), {"command": cmd}
+            # Full-control sandbox: the Copilot CLI (and its shell) runs as root inside the disposable container
+            # → in-container-only clauses relax (app.full_control); scope / self-guard / credentials do not.
+            sbx = getattr(self, "_sbx", None)
+            in_box = bool(sbx is not None and getattr(getattr(sbx, "executor", None), "full_control", False))
+            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=_cwd,
+                                        sandboxed=_boxed,
+                                        **({"shell": "bash", "in_container": True} if in_box else {}))
+            inp = {"command": cmd}
         elif url:
             tool = "WebFetch"
             reason, inp = _escalation_reason("WebFetch", {"url": url}, pentest_id=self.pentest_id), {"url": url}
+        elif fpath:
+            tool, inp = ftool, finp
+            reason = _escalation_reason(ftool, finp, pentest_id=self.pentest_id, cwd=self.cwd)
         else:
             tool, reason, inp = "shell", None, {}
-        if reason is None or self.session_id in _AUTO_APPROVE:
+        if reason is None or (self.session_id in _AUTO_APPROVE and not host_protected_reason(reason)):
             return PermissionDecisionApproveOnce()  # agents run freely; escalate only on sudo/destructive/scope
         request_id, fut = broker.create(self.session_id)
         # Consult the autonomy policy BEFORE surfacing — with "auto-approve risky actions" ON (or any
@@ -648,6 +715,32 @@ class CopilotAgent:
         if decision.get("allow"):
             return PermissionDecisionApproveOnce()
         return _deny(decision.get("message") or "denied by operator")
+
+    async def _tool_approval(self, tool: str, inp: dict, reason: str) -> dict:
+        """Operator gate for a custom tool (the browser's out-of-scope goto): the SAME autonomy pre-decision and
+        permission_request flow as `_on_permission`, returning {allow, message}."""
+        request_id, fut = broker.create(self.session_id)
+        auto = live_agents.auto_decide_permission(self.session_id, self.pentest_id, tool, inp, reason)
+        if auto is not None:
+            broker.resolve(request_id, {"allow": True, "message": None})
+
+            async def _pub(e: dict) -> None:
+                self._q(e)
+            await live_agents.emit_auto_approved(_pub, self.session_id, self.pentest_id, tool,
+                                                 auto.get("rule"), reason)
+            return await fut
+        fields = live_agents.permission_request_fields(request_id, tool, inp, reason, None)
+        live_agents.register_pending(request_id, {**fields, "session_id": self.session_id,
+                                                  "pentest_id": self.pentest_id})
+        self._q({"kind": "permission_request", "session_id": self.session_id, **fields})
+        self._q({"kind": "status", "session_id": self.session_id, "state": "waiting_user"})
+        try:
+            decision = await fut
+        finally:
+            live_agents.resolve_pending(request_id)
+            self._q({"kind": "permission_resolved", "session_id": self.session_id, "request_id": request_id})
+        self._q({"kind": "status", "session_id": self.session_id, "state": "running"})
+        return decision
 
     # ---------- pipeline tools (same callbacks as Claude, gated by the same role) ----------
     def _build_tools(self) -> list[Any]:
@@ -851,6 +944,26 @@ class CopilotAgent:
             return define_tool(name=name, description=desc, params_type=ptype, handler=handler,
                                skip_permission=True)
 
+        from . import agent_research as _ares  # cve_lookup / web_search / fetch_page (public internet)
+
+        def _research_handler(tname: str):
+            async def handler(params: BaseModel, _inv: Any) -> ToolResult:
+                out = await _ares.run(tname, params.model_dump(), pentest_id=pid, session_id=sid)
+                return ToolResult(text_result_for_llm=out, **({"result_type": "failure"} if _ares.failed(out) else {}))
+            return handler
+
+        from . import agent_extra as _ax  # browser (the http_request roles; same gate as every runtime)
+        from . import browser_tool as _bt
+
+        async def browser(params: _Browser, _inv: Any) -> ToolResult:
+            args = {k: v for k, v in params.model_dump().items() if v not in (None, "")}
+            out = await _bt.run(args, session_id=sid, pentest_id=pid, cwd=self.cwd,
+                                approve=lambda reason, inp: self._tool_approval("browser", inp, reason))
+            failed = _ax._failed(out)
+            if not failed:
+                self._exec_out.add(out)  # real target output → flag provenance
+            return ToolResult(text_result_for_llm=out, **({"result_type": "failure"} if failed else {}))
+
         tools = [mk("ask_user", "Ask the human operator for a decision, clarification, or help whenever you are "
                     "unsure, blocked, or a judgement call is needed — instead of guessing.", _AskUser, ask_user)]
         rd = self.role_def
@@ -883,6 +996,13 @@ class CopilotAgent:
             tools.append(mk("read_loot", _al.READ_DESCRIPTION, _ReadLoot, read_loot))
         if _al.use_granted(rd):
             tools.append(mk("use_loot", _al.USE_DESCRIPTION, _UseLoot, use_loot))
+        if _ax.browser_granted(rd):
+            tools.append(mk("browser", _bt.DESCRIPTION, _Browser, browser))
+        for _tn, _model, _desc in (("cve_lookup", _CveLookup, _ares.CVE_DESCRIPTION),
+                                   ("web_search", _WebSearch, _ares.SEARCH_DESCRIPTION),
+                                   ("fetch_page", _FetchPage, _ares.FETCH_DESCRIPTION)):
+            if _ares.granted(_tn, rd):
+                tools.append(mk(_ares.COPILOT_NAMES[_tn], _desc, _model, _research_handler(_tn)))
         from . import agent_setup as _asetup  # guided-setup tools (role 'setup' only)
         if _asetup.granted(rd):
             async def _setup_ask(q: str) -> str:

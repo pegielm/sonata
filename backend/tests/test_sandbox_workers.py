@@ -66,7 +66,10 @@ def _home(tmp_path):
 
 
 @pytest.fixture
-def pentest(tmp_path):
+def pentest(tmp_path, monkeypatch):
+    # The Linux-engine tool-bridge limit (codex/cursor not containerizable with a loopback-bound backend on a
+    # Linux host) is covered in test_isolation_choice; here the adapters' container path is tested on any OS.
+    monkeypatch.setattr(sandbox, "_backend_loopback_only", lambda: False)
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
     PENTESTS["sbw"] = {"id": "sbw", "working_dir": str(ws), "sandbox": "docker"}
@@ -179,7 +182,7 @@ def test_cli_plan_kill_targets_recorded_process_groups(tmp_path):
     plan.kill()
     kills = [c for c in run.calls if c[1] == "exec"]
     assert len(kills) == 2 and f"{a}.pid" in kills[0][-1] and f"{b}.pid" in kills[1][-1]
-    assert "kill -9 -- -" in kills[0][-1] and plan.exec_ids == []
+    assert "kill -KILL -" in kills[0][-1] and plan.exec_ids == []
 
 
 # ---- launch plan / strict mode ----
@@ -261,6 +264,7 @@ def test_claude_transport_wraps_sdk_command(tmp_path, pentest, monkeypatch):
     from app import claude_sandbox
 
     monkeypatch.setattr(sandbox, "_docker_bin", lambda: "docker")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "test-not-a-real-token")  # sandboxed Claude needs a token / key
     opts = ClaudeAgentOptions(cwd=pentest["working_dir"], system_prompt="hello")
     t = claude_sandbox.transport_for(opts, "sbw")
     assert isinstance(t, claude_sandbox.SandboxedCLITransport)
@@ -362,7 +366,8 @@ def test_sandbox_api_status_and_stop(tmp_path, pentest, monkeypatch):
 def test_container_status_parsing(tmp_path):
     run = FakeRun(inspect_rc=0, inspect_out="running|sonata-worker|bridge|2026-11-30T10:00:00Z\n")
     assert _ex(tmp_path, run=run).status() == {"name": "sonata-p1", "state": "running", "image": "sonata-worker",
-                                              "network": "bridge", "started_at": "2026-11-30T10:00:00Z"}
+                                              "network": "bridge", "started_at": "2026-11-30T10:00:00Z",
+                                              "full_control": False}
     run.inspect_out = "exited|img|none|x"
     assert _ex(tmp_path, run=run).status()["state"] == "exited"
     run.inspect_rc = 1

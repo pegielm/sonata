@@ -73,10 +73,15 @@ jobs:
           # the console script must exist and run from outside the repo
           /tmp/sonata-venv/bin/sonata --help
           # ...and the app must import + serve API-only with no built UI present
+          # (the API always requires the token, loopback included: call it like a local client would)
           /tmp/sonata-venv/bin/python -c "
           from fastapi.testclient import TestClient
+          from app import auth
           from app.main import app
-          assert TestClient(app).get('/api/pentests').status_code == 200
+          c = TestClient(app, base_url='http://127.0.0.1')
+          assert c.get('/api/pentests').status_code == 401
+          tok = auth.current_token()
+          assert c.get('/api/pentests', headers={'Authorization': 'Bearer ' + tok}).status_code == 200
           print('installed package serves the API off-checkout: OK')
           "
 

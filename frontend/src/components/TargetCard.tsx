@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { Pentest, TargetState, TargetStatus } from "../types";
-import { loadTarget, restartTarget, startTarget, stopTarget, type PentestInput } from "../ws";
+import type { Pentest, SandboxBackends, SandboxIsolation, TargetState, TargetStatus } from "../types";
+import { loadSandboxBackends, loadTarget, restartTarget, startTarget, stopTarget, type PentestInput } from "../ws";
+import { useConfig } from "../store";
+import { AgentShells } from "./AgentShells";
+import { claudeDockerHint } from "../claudeToken";
 import { useVisibleInterval } from "../hooks/useVisibleInterval";
 import { Icon } from "./icons";
 import { Badge, Button, IconButton, Segmented, type Tone } from "./ui/Primitives";
@@ -66,6 +69,7 @@ export interface RuntimeForm {
   sandbox: "off" | "docker";
   image: string;
   network: "bridge" | "none" | "host";
+  fullControl: boolean; // Docker only: agents run as root inside the container (opt-in, lowers safety)
 }
 export type RuntimeErrors = Partial<Record<"healthUrl" | "healthTcp" | "timeout" | "env", string>>;
 
@@ -82,6 +86,7 @@ export function runtimeFormFrom(p?: Partial<Pentest> | null): RuntimeForm {
     sandbox: p?.sandbox === "docker" ? "docker" : "off",
     image: p?.sandbox_image ?? "",
     network: p?.sandbox_network ?? "bridge",
+    fullControl: !!p?.sandbox_full_control,
   };
 }
 
@@ -118,7 +123,7 @@ export function validateRuntimeForm(f: RuntimeForm): RuntimeErrors {
 }
 
 type RuntimeKey =
-  | "sandbox" | "sandbox_image" | "sandbox_network" | "target_start_cmd" | "target_stop_cmd" | "target_cwd"
+  | "sandbox" | "sandbox_image" | "sandbox_network" | "sandbox_full_control" | "target_start_cmd" | "target_stop_cmd" | "target_cwd"
   | "target_health_url" | "target_health_tcp" | "target_ready_timeout" | "target_env";
 
 export type RuntimePayload = { [K in RuntimeKey]: NonNullable<PentestInput[K]> | undefined };
@@ -133,6 +138,8 @@ export function runtimeFormPayload(f: RuntimeForm): RuntimePayload {
     sandbox: f.sandbox,
     sandbox_image: text(f.image),
     sandbox_network: f.network,
+    // Full control only means something in the container; leaving Docker turns it off (a tightening).
+    sandbox_full_control: f.sandbox === "docker" && f.fullControl,
     target_start_cmd: text(f.startCmd),
     target_stop_cmd: text(f.stopCmd),
     target_cwd: text(f.cwd),
@@ -144,6 +151,86 @@ export function runtimeFormPayload(f: RuntimeForm): RuntimePayload {
 }
 
 export type RuntimeGroup = "target" | "isolation";
+
+/** The isolation choices the backend offers (Host / Docker, each with availability). null while loading or when
+ *  the backend is too old to say; then both choices stay selectable and the backend's own checks decide. */
+export function useSandboxBackends(): SandboxBackends | null {
+  const [backends, setBackends] = useState<SandboxBackends | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadSandboxBackends().then((b) => {
+      if (live) setBackends(b);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return backends;
+}
+
+/** Label + availability of one isolation choice. */
+export function isolationOption(backends: SandboxBackends | null, id: "off" | "docker") {
+  const b = backends?.backends.find((x) => x.id === id);
+  const label = id === "off" ? "Host" : "Docker";
+  if (!b || b.available) return { value: id, label, disabled: false, title: undefined as string | undefined };
+  return { value: id, label, disabled: true, title: `Unavailable: ${b.reason || "not available on this machine"}` };
+}
+
+/** Operator-facing name of an isolation level (GET /api/sandbox/backends `isolation`). */
+export function isolationLevelText(iso: SandboxIsolation | null | undefined): string {
+  switch (iso?.full_control_level) {
+    case "gvisor":
+      return "gVisor";
+    case "rootless":
+      return "rootless Docker";
+    case "userns":
+      return "user-namespace remap";
+    case "standard":
+      return "standard";
+    default:
+      return "unknown";
+  }
+}
+
+/** The opt-in "full control inside the container" toggle, its warning and the detected isolation level. */
+export function FullControlField({
+  id,
+  checked,
+  network,
+  isolation,
+  onChange,
+}: {
+  id: string;
+  checked: boolean;
+  network: "bridge" | "none" | "host";
+  isolation: SandboxIsolation | null;
+  onChange: (on: boolean) => void;
+}) {
+  const level = isolationLevelText(isolation);
+  return (
+    <div className="field">
+      <label className="check-row" htmlFor={id}>
+        <input id={id} type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <span>Full control inside container (agents run as root, can install tools)</span>
+      </label>
+      <span className="field-hint" role="note">
+        Isolation: <strong>{level}</strong>
+        {checked
+          ? ". Agents run as root in the container and their in-container commands are approved automatically. " +
+            "Scope, the backend's own address and your credentials stay protected."
+          : ". Off by default: agents run as an unprivileged user."}
+      </span>
+      {checked && network === "host" && (
+        <span className="field-hint" role="alert">Full control cannot use the host network. Choose Bridge or None.</span>
+      )}
+      {checked && isolation?.full_control_level === "standard" && (
+        <span className="field-hint" role="alert">
+          {isolation.warning || "Container root is host root if a kernel or runtime escape exists. Consider rootless Docker or gVisor."}
+        </span>
+      )}
+    </div>
+  );
+}
 
 /** One collapsible settings group (`tg-group`). Shared with PentestPolicyFields. */
 export function Group({
@@ -188,6 +275,7 @@ export function RuntimeFields({
   errors = {},
   reveal,
   isolationExtra,
+  claudeSeats = true,
   children,
 }: {
   form: RuntimeForm;
@@ -195,6 +283,8 @@ export function RuntimeFields({
   errors?: RuntimeErrors;
   reveal?: { group: RuntimeGroup; n: number } | null;
   isolationExtra?: ReactNode;
+  /** The roster runs Claude seats (shows the Docker token hint when no token is set). */
+  claudeSeats?: boolean;
   children?: ReactNode;
 }) {
   const uid = useId();
@@ -234,7 +324,14 @@ export function RuntimeFields({
       ].filter(Boolean).join(" · ")
     : "Not configured";
   const isolationSummary =
-    form.sandbox === "docker" ? `Docker · ${form.image.trim() || DEFAULT_SANDBOX_IMAGE} · ${form.network} network` : "Off";
+    form.sandbox === "docker"
+      ? `Docker · ${form.image.trim() || DEFAULT_SANDBOX_IMAGE} · ${form.network} network${form.fullControl ? " · full control" : ""}`
+      : "Host";
+  const backends = useSandboxBackends();
+  const { settings } = useConfig();
+  const dockerOpt = isolationOption(backends, "docker");
+  const isWindows = backends?.host_os === "windows";
+  const claudeHint = claudeDockerHint(backends, settings.claude, claudeSeats);
 
   return (
     <div className="tg-groups">
@@ -394,19 +491,20 @@ export function RuntimeFields({
           onToggle={() => setOpen((o) => ({ ...o, isolation: !o.isolation }))}
         >
           <div className="field">
-            <label>Sandbox</label>
+            <label>Run agents on</label>
             <div>
               <Segmented<"off" | "docker">
-                label="Sandbox"
+                label="Run agents on"
                 value={form.sandbox}
                 onChange={(sandbox) => onChange({ sandbox })}
-                options={[
-                  { value: "off", label: "Off" },
-                  { value: "docker", label: "Docker" },
-                ]}
+                options={[isolationOption(backends, "off"), dockerOpt]}
               />
             </div>
+            {dockerOpt.disabled && (
+              <span className="field-hint" role="note">Docker {dockerOpt.title?.replace(/^Unavailable/, "is unavailable")}</span>
+            )}
           </div>
+          {form.sandbox === "off" && isWindows && <AgentShells settings={settings} compact />}
           {form.sandbox === "docker" && (
             <div className="field-row">
               <div className="field">
@@ -439,14 +537,26 @@ export function RuntimeFields({
               </div>
             </div>
           )}
+          {form.sandbox === "docker" && (
+            <FullControlField
+              id={id("fullcontrol")}
+              checked={form.fullControl}
+              network={form.network}
+              isolation={backends?.isolation ?? null}
+              onChange={(fullControl) => onChange({ fullControl })}
+            />
+          )}
+          {form.sandbox === "docker" && claudeHint && (
+            <span className="field-hint" role={claudeHint.tone === "error" ? "alert" : "note"}>{claudeHint.text}</span>
+          )}
           {form.sandbox === "docker" && isolationExtra}
           <ul className="tg-help tg-help-list">
+            <li>Host runs agent commands directly on this machine, in the pentest workspace.</li>
             <li>
-              Docker mode runs agent shell commands for the OpenAI-compatible runtime, and the operator terminal, in
-              a container.
+              Docker runs agent shell commands, the operator terminal and (when the worker image provides them) the
+              Claude, Copilot, Codex and Cursor CLIs in one container per pentest, with only the workspace mounted.
             </li>
-            <li>Claude, Copilot, Codex and Cursor agents still run on the host.</li>
-            <li>If Docker is unavailable, commands are refused rather than run on the host.</li>
+            <li>Docker is the engine of the OS sonata runs on. If it is unavailable, commands are refused rather than run on the host.</li>
             <li>
               A managed target runs on the host and is reachable from the container at{" "}
               <code>host.docker.internal</code>.

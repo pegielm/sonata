@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import loot as _loot
+from .envelope import frame as _frame
 
 # Roles that get the loot tools: the ones that obtain OR consume loot — the researcher/hunter, the validator,
 # the CTF solver, the retester (re-tries a finding), the generic security role, and the reporter (read-only,
@@ -206,7 +207,7 @@ def run_read(args: dict, *, pentest_id: str | None, session_id: str | None = Non
         head = f"LOOT values ({len(lines)}):" if lines else "No loot entry matches those ids."
         tail = (f"\nUnknown id(s): {', '.join(missing)} — call read_loot without ids for the index."
                 if missing else "")
-        return "\n".join([head] + lines) + tail
+        return head + ("\n" + _frame("loot-values", "\n".join(lines)) if lines else "") + tail
     every = _loot.query(b)
     if not every:
         return ("No loot recorded yet in this engagement. As soon as you obtain a credential / secret / flag / "
@@ -237,7 +238,7 @@ def run_read(args: dict, *, pentest_id: str | None, session_id: str | None = Non
     if len(rows) > _INDEX_CAP:
         lines.append(f"- … {len(rows) - _INDEX_CAP} more — narrow with kind / target / query.")
     _loot.note_read(b, session_id, rows)
-    return "\n".join(lines)
+    return lines[0] + "\n" + _frame("loot-index", "\n".join(lines[1:]))
 
 
 def run_use(args: dict, *, pentest_id: str | None, session_id: str | None = None, base: str | None = None) -> str:

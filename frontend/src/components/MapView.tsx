@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { vscodeFileHref } from "../links";
 import ReactFlow, {
   Background,
   Controls,
@@ -763,7 +764,7 @@ export function MapView({ sessions, pentestName }: { sessions: Session[]; pentes
                   return (
                     <li key={id}>
                       {e?.abs ? (
-                        <a className="mh-file mono" href={`vscode://file/${e.abs}`} title={e.abs}>
+                        <a className="mh-file mono" href={vscodeFileHref(e.abs) ?? undefined} title={e.abs}>
                           <Icon name="folder" size={12} /> {e.path || e.title}
                         </a>
                       ) : (

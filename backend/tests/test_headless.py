@@ -465,3 +465,103 @@ def test_releasable_rules():
     assert not headless._releasable({"role": "reporter", "handed_off": True}, "idle")    # fed later work
     assert not headless._releasable({"role": "validator", "handed_off": True}, "running")
     assert not headless._releasable({"role": "validator", "handed_off": True, "released": True}, "idle")
+
+
+def test_engage_sandbox_flags_parse():
+    args = headless.build_arg_parser().parse_args([
+        "--name", "x", "--sandbox", "docker", "--sandbox-image", "sonata-worker",
+        "--sandbox-network", "none", "--sandbox-strict"])
+    cfg = headless.config_from_args(args)
+    assert (cfg.sandbox, cfg.sandbox_image, cfg.sandbox_network, cfg.sandbox_strict) == (
+        "docker", "sonata-worker", "none", True)
+    default = headless.config_from_args(headless.build_arg_parser().parse_args(["--name", "y"]))
+    assert (default.sandbox, default.sandbox_network, default.sandbox_strict) == ("off", "bridge", False)
+
+
+# --------------------------------------------------------------------------------------------------
+# Cleanup, logs and summary.
+# --------------------------------------------------------------------------------------------------
+def test_sandbox_container_is_removed_at_the_end_and_on_error(tmp_path, monkeypatch):
+    from app import sandbox
+
+    removed: list[str] = []
+    monkeypatch.setattr(sandbox, "stop_sync", lambda pentest, pid: removed.append(pid) or True)
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    res = _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "o1"),
+                            quiescence_seconds=0.3, sandbox="docker"))
+    assert res.reason == "completed" and removed == [res.pentest_id]
+    # an early error (the first stage fails to launch) removes it too
+    removed.clear()
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN, first_error="boom"))
+    res2 = _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "o2"),
+                             quiescence_seconds=0.3, sandbox="docker"))
+    assert res2.reason == "error" and removed == [res2.pentest_id]
+    # --keep-running keeps it; a run without the sandbox never calls docker
+    removed.clear()
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "o3"), quiescence_seconds=0.3,
+                      sandbox="docker", keep_running=True))
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "o4"), quiescence_seconds=0.3))
+    assert removed == []
+
+
+def test_headless_prints_no_sign_in_url(tmp_path, monkeypatch, capsys):
+    from app import auth
+
+    monkeypatch.setattr(auth._S, "configured", False)
+    monkeypatch.setattr(auth._S, "notice_printed", False)
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "out"), quiescence_seconds=0.3))
+    captured = capsys.readouterr()
+    assert "Sign in" not in captured.out + captured.err and "token=" not in captured.out + captured.err
+    assert auth.current_token()  # the process still has a token (in-process bridges use it)
+
+
+def test_gate_log_keeps_the_rule_readable():
+    rule = ("contacts host(s) outside the engagement scope: 127.0.0.1:5000 (127.0.0.1 is in scope only on "
+            "port(s) 5001)")
+    assert headless._clip(rule, 240) == rule                        # full rule, not "127.0.0.1:500"
+    short = headless._clip(rule, 60)
+    assert short.endswith(" ...") and "127.0.0.1:500 " not in short + " "
+    assert all(tok in rule.split() for tok in short[:-4].split())   # cut at a word boundary
+
+
+def test_summary_separates_cached_tokens_from_what_the_budget_meters(tmp_path):
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    res = _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "out"),
+                            quiescence_seconds=0.3, token_budget=3_000_000))
+    tok = res.summary["tokens"]
+    assert {"cache_read", "cache_write", "fresh_in", "budget_equivalent"} <= set(tok)
+    assert res.summary["budget"]["token_budget"] == 3_000_000
+
+
+def test_orchestrator_mode_taps_the_bus(tmp_path, monkeypatch):
+    from app import orchestration
+
+    seen: list[str] = []
+
+    async def tap(ev):
+        seen.append(ev.get("kind"))
+
+    monkeypatch.setattr(orchestration, "orchestrator_on_event", tap)
+    headless.set_launch_override(_FakeLauncher(_PENTEST_CHAIN))
+    _run(EngageConfig(name="t", working_dir=str(tmp_path), out=str(tmp_path / "out"), quiescence_seconds=0.3,
+                      orchestrator_mode=True))
+    assert "status" in seen and "spawned" in seen
+
+
+def test_engage_loads_saved_connections(monkeypatch):
+    """`--provider <id>` names a connection saved in the database; engage must load them (it never did)."""
+    from app import headless
+    from app.db import db
+    from app.state import PROVIDERS
+
+    monkeypatch.setattr(db, "all", lambda table: [{"id": "conn1", "kind": "openai-compatible", "api_key": "k",
+                                                   "base_url": "https://x/v1"}] if table == "providers" else [])
+    PROVIDERS.pop("conn1", None)
+    try:
+        headless._load_providers()
+        assert PROVIDERS["conn1"]["base_url"] == "https://x/v1"
+    finally:
+        PROVIDERS.pop("conn1", None)

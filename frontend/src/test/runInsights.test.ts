@@ -22,6 +22,13 @@ describe("end reason", () => {
     expect(endReasonMeta(session({ id: "a", endReason: "error", status: "running" }))).toBeNull();
     expect(endReasonMeta(session({ id: "a" }))).toBeNull();
   });
+  it("labels a model safety refusal as terminal and surfaces it in the banner", () => {
+    const meta = endReasonMeta(session({ id: "r", endReason: "model_refusal", endDetail: "safeguards flagged this message" }))!;
+    expect(meta).toMatchObject({ label: "Refused by model safety", tone: "danger" });
+    expect(meta.help).toMatch(/ended the agent instead of retrying/);
+    expect(meta.help).toMatch(/safeguards flagged this message$/);
+    expect(stalledAgent([session({ id: "r", endReason: "model_refusal", endedAt: 5 })])?.id).toBe("r");
+  });
   it("reads a retry-after from the detail and counts it down", () => {
     expect(retryAfterSeconds("429 Too Many Requests, retry-after: 30")).toBe(30);
     expect(retryAfterSeconds("overloaded; retry in 2 min")).toBe(120);
@@ -30,6 +37,10 @@ describe("end reason", () => {
     expect(retryCountdown("retry after 90s", 1000, 1010)).toBe("Retry possible in 1:20");
     expect(retryCountdown("retry after 90s", 1000, 1090)).toBe("Retry possible now");
     expect(retryCountdown("no hint", 1000, 1010)).toBeNull();
+    // a backend-scheduled rate-limit resume (ratelimit.py) counts down as an auto-resume, hours included
+    const d = "retry after 3690s - auto-resume at 02:51 (You've hit your 5-hour limit · resets 2:50am (Europe/Berlin))";
+    expect(retryCountdown(d, 1000, 1000)).toBe("Auto-resume in 1:01:30");
+    expect(retryCountdown(d, 1000, 5000)).toBe("Resuming now");
   });
   it("describes a dead pipeline and picks the agent to open", () => {
     expect(pipelineIdleText({ since: 1000, reason: "every agent hit its step limit" }, 0, 1720)).toBe("No agents running for 12 min — every agent hit its step limit");

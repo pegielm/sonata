@@ -721,31 +721,64 @@ button:focus:not(:focus-visible) {
   animation: blink 1s steps(1) infinite;
 }
 
-/* ---------- status dots ---------- */
+/* ---------- status dots ----------
+   Monochrome by state: working = a filled dot that pulses; waiting on you = a question mark;
+   idle / ready / paused = an empty ring; done = a check; error = a cross; stopped = nothing (the slot is kept so
+   rows stay aligned). The colour is the text colour, so it is black in light mode and white in dark mode. */
 .dot {
+  --dot-ink: var(--text-bright);
   width: 8px;
   height: 8px;
   border-radius: 50%;
   flex: 0 0 8px;
-  background: var(--text-dim);
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  border: 1.5px solid var(--dot-ink);
+  opacity: .55;
 }
 .dot.running {
-  background: var(--green);
-  animation: pulse 1.3s ease-in-out infinite;
+  background: var(--dot-ink);
+  border-color: var(--dot-ink);
+  opacity: 1;
+  animation: dot-pulse 1.4s ease-in-out infinite;
 }
-.dot.waiting_user {
-  background: var(--amber);
-}
-.dot.idle {
-  background: #5a8a9a;
-}
-.dot.ready {
-  background: #7c8cff;
-  box-shadow: 0 0 0 2px color-mix(in srgb, #7c8cff 28%, transparent);
-}
+.dot.idle,
+.dot.ready,
 .dot.paused {
-  background: var(--amber);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 30%, transparent);
+  opacity: .8;
+}
+.dot.paused { border-style: dashed; }
+.dot.done,
+.dot.error,
+.dot.waiting_user {
+  border: 0;
+  border-radius: 0;
+  opacity: .7;
+}
+.dot.done::before,
+.dot.error::before,
+.dot.waiting_user::before {
+  color: var(--dot-ink);
+  font: 700 10px/1 var(--font-ui);
+}
+.dot.done::before { content: "\2713"; }
+.dot.error::before { content: "\2715"; }
+.dot.waiting_user::before { content: "?"; font-size: 11px; font-weight: 800; }
+.dot.error,
+.dot.waiting_user { opacity: 1; }
+.dot.stopped {
+  border: 0;
+  background: transparent;
+  visibility: hidden;
+}
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot.running, .run-indicator.on .run-dot, .shell-live-dot.running { animation: none; }
 }
 /* top-bar "running agents" indicator — the REAL actively-running count (not idle sessions) */
 .run-indicator {
@@ -766,12 +799,15 @@ button:focus:not(:focus-visible) {
 .run-dot {
   width: 7px;
   height: 7px;
+  box-sizing: border-box;
   border-radius: 50%;
-  background: #46505f;
+  border: 1.5px solid var(--text-dim);
+  background: transparent;
 }
 .run-indicator.on .run-dot {
-  background: var(--green);
-  animation: pulse 1.3s ease-in-out infinite;
+  border-color: var(--text-bright);
+  background: var(--text-bright);
+  animation: dot-pulse 1.4s ease-in-out infinite;
 }
 
 /* ---------- live terminal dock: aggregated cross-agent shell feed + per-agent stop ---------- */
@@ -918,12 +954,6 @@ button:focus:not(:focus-visible) {
 
 /* per-window chat|terminal view toggle (AgentInteraction) */
 
-.dot.done {
-  background: #46505f;
-}
-.dot.error {
-  background: var(--red);
-}
 
 /* ---------- side agent tray ---------- */
 .tray {

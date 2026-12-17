@@ -14,7 +14,7 @@ export function EndReasonChip({ session, compact = false }: { session: Session; 
   const meta = endReasonMeta(session);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const retry = meta ? retryCountdown(session.endDetail, session.endedAt, now) : null;
-  useVisibleInterval(() => setNow(Date.now() / 1000), retry && retry !== "Retry possible now" ? 1000 : null, { immediate: false });
+  useVisibleInterval(() => setNow(Date.now() / 1000), retry && !retry.endsWith(" now") ? 1000 : null, { immediate: false });
   if (!meta) return null;
   // "Completed" / "Stopped" / "Paused" only repeat the status in a compact row.
   if (compact && (session.endReason === "completed" || session.endReason === "stopped" || session.endReason === "paused")) return null;

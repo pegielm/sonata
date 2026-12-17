@@ -22,6 +22,8 @@ A Check is a dict (see :func:`_check`): ``{id, level, area, title, detail, field
 from __future__ import annotations
 
 import ipaddress
+import os
+import re
 import shutil
 from typing import Any, Callable
 
@@ -211,7 +213,9 @@ def check_targets(pentest: dict) -> list[dict]:
     working_dir = (pentest.get("working_dir") or "").strip()
     raw = [str(t).strip() for t in (pentest.get("targets") or []) if str(t or "").strip()]
     if (pentest.get("target_address") or "").strip():
-        raw = [str(pentest["target_address"]).strip()] + [r for r in raw]
+        # The UI also keeps the primary target as targets[0]: count that entry once, not as its own duplicate.
+        primary = str(pentest["target_address"]).strip()
+        raw = [primary] + [r for r in raw if r != primary]
 
     if mode == "bugbounty" and not targets:
         out.append(_check("targets.none_for_mode", "error", "targets", "No target for bug bounty",
@@ -512,13 +516,82 @@ def _flag_pattern_from_text(pentest: dict) -> str | None:
 # ==================================================================================================
 # RUNTIMES
 # ==================================================================================================
+def _default_sandbox_image() -> str:
+    from . import sandbox as _sandbox
+    return os.environ.get("SONATA_SANDBOX_IMAGE", "").strip() or _sandbox.DEFAULT_IMAGE
+
+
+def _sandboxed_cli(pentest: dict, runtime: str) -> str | None:
+    """The sandbox image this runtime's CLI runs in, when the pentest's Docker sandbox contains its workers;
+    None when the CLI runs on the host (sandbox off, or this worker is not containerizable and falls back to
+    the host, where its CLI IS required)."""
+    if (pentest.get("sandbox") or "off") != "docker":
+        return None
+    try:
+        from . import sandbox as _sandbox
+        plan = _sandbox.worker_plan(pentest, runtime, None)
+    except Exception:  # noqa: BLE001
+        return None
+    if not plan.containerized:
+        return None
+    return (pentest.get("sandbox_image") or "").strip() or _default_sandbox_image()
+
+
+def _claude_seats_need_cli_auth(pentest: dict, gateway: Callable[[str | None], dict | None] | None = None) -> bool:
+    """True when some Claude seat authenticates with the CLI's own credential (not a gateway connection's key)."""
+    if gateway is None:
+        try:
+            from .orchestration import resolve_claude_conn as gateway
+        except Exception:  # noqa: BLE001
+            gateway = lambda _pid: None  # noqa: E731
+    seats = [a for a in _roster(pentest) if _seat_runtime(a) == "claude"]
+    for a in seats or [{}]:
+        gw = gateway(a.get("provider_id")) or {}
+        if not gw.get("api_key"):
+            return True
+    return False
+
+
+def check_claude_sandbox_auth(pentest: dict, *, auth: Any = None,
+                              gateway: Callable[[str | None], dict | None] | None = None) -> list[dict]:
+    """Docker sandbox with containerized Claude seats: they need a long-lived token or an API key (the login file
+    is no longer mounted — see claude_auth). Never shows the token. `auth`: an injected claude_auth.SandboxAuth."""
+    if not _claude_seats_need_cli_auth(pentest, gateway):
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude workers use a gateway key",
+                       "Claude seats in the Docker sandbox authenticate with their gateway connection's API key; "
+                       "your Claude login is not mounted into the container.", field=None)]
+    from . import claude_auth
+    a = auth if auth is not None else claude_auth.sandbox_auth(claude_auth.default_cli_env())
+    if a.mode == "api_key":
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude workers use an API key",
+                       f"Claude workers in the Docker sandbox authenticate with {a.source} (forwarded by name). "
+                       "Your Claude login is not mounted into the container.", field=None)]
+    if a.mode == "token":
+        where = {"env": "the CLAUDE_CODE_OAUTH_TOKEN environment variable", "settings": "Settings → Connections",
+                 "file": "the SONATA_CLAUDE_TOKEN_FILE file"}.get(a.source, a.source)
+        return [_check("runtimes.claude_sandbox_auth", "info", "runtimes", "Claude long-lived token configured",
+                       f"Claude workers in the Docker sandbox use the long-lived token from {where} (forwarded by "
+                       "name, never shown). Your Claude login is not mounted into the container. Agents inside "
+                       "the container can read the token.", field=None)]
+    if a.mode == "mount":
+        return [_check("runtimes.claude_sandbox_auth", "warn", "runtimes", "Claude login mounted into the container",
+                       "SONATA_SANDBOX_CREDS_CLAUDE opts into mounting your Claude login file read-only. The CLI "
+                       "inside may refresh it and invalidate your host login. Prefer a long-lived token: "
+                       + claude_auth.FIX_HINT + ".", field=None)]
+    return [_check("runtimes.claude_sandbox_auth", "error", "runtimes", "No Claude token for Docker workers",
+                   "Claude seats run inside the Docker sandbox, which no longer mounts your Claude login (the CLI "
+                   "there would rotate its refresh token and log you out on the host). Fix: "
+                   + claude_auth.FIX_HINT + ". An ANTHROPIC_API_KEY works too.", field="sandbox")]
+
+
 def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None = None,
                    login: Callable[[str], str] | None = None,
                    providers: list[dict] | None = None,
-                   known_models: Callable[[str], list[str]] | None = None) -> list[dict]:
+                   known_models: Callable[[str], list[str]] | None = None,
+                   claude_auth: Any = None) -> list[dict]:
     """`which`: CLI lookup. `login(runtime) -> 'ok'|'not-logged-in'|'no-cli'|'unknown'`. `providers`: the
     configured OpenAI-compatible connections (for openai seats). `known_models(runtime)` -> ids (or [] =
-    unknown — skip the model check)."""
+    unknown — skip the model check). `claude_auth`: an injected claude_auth.SandboxAuth (tests)."""
     from . import confinement
     from .roles import role_for
     which = which or shutil.which
@@ -548,7 +621,40 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
             out.append(_check("runtimes.unknown", "warn", "runtimes", "Unknown runtime",
                               f"A seat uses an unknown runtime {rt!r}.", field="agents"))
             continue
+        in_box = _sandboxed_cli(pentest, rt)
+        if in_box is not None:
+            # Docker sandbox: this runtime's workers exec the agent CLI INSIDE the per-pentest container, so the
+            # HOST does not need it (requiring it was a false positive). The image must ship it instead.
+            any_ok = True
+            img = in_box
+            if img == _default_sandbox_image():
+                # The stock image certainly has no agent CLI: every worker would die at once with exit 127, so
+                # this blocks. A custom default ($SONATA_SANDBOX_IMAGE) may ship one: warn only.
+                from . import sandbox as _sandbox
+                stock = img == _sandbox.DEFAULT_IMAGE
+                out.append(_check(f"runtimes.cli_image:{rt}", "error" if stock else "warn", "runtimes",
+                                  f"{rt} CLI runs in the sandbox image",
+                                  f"The '{rt}' workers run inside the sandbox container, but the image is the "
+                                  f"default '{img}', which "
+                                  + ("ships no agent CLI, so every worker would fail at start" if stock
+                                     else "may not ship the agent CLI")
+                                  + ". Build the worker image (`make worker-image` -> sonata-worker) and set the "
+                                  "sandbox image to it (`--sandbox-image sonata-worker`).",
+                                  field="sandbox_image"))
+            else:
+                out.append(_check(f"runtimes.cli_in_sandbox:{rt}", "info", "runtimes",
+                                  f"{rt} CLI runs in the sandbox image",
+                                  f"The '{rt}' workers run inside the sandbox container (image '{img}'), so the "
+                                  f"host does not need the {rt} CLI. The image must provide it (sonata-worker "
+                                  "does); it authenticates with the runtime's key or token variable"
+                                  + (" (see the Claude token check)." if rt == "claude" else
+                                     " or a read-only credential mount."), field=None))
+            if rt == "claude":
+                out += check_claude_sandbox_auth(pentest, auth=claude_auth)
+            continue
         state = login(rt)
+        if rt == "claude" and state != "no-cli":
+            out += check_claude_env_scrub(which=which)
         if state == "no-cli" or (state == "unknown" and not which(_cli_name(rt))):
             out.append(_check(f"runtimes.cli_missing:{rt}", "error", "runtimes", f"{rt} CLI not installed",
                               f"A seat uses the '{rt}' runtime but its CLI is not on PATH. Install and log in to "
@@ -598,6 +704,21 @@ def check_runtimes(pentest: dict, *, which: Callable[[str], str | None] | None =
                                      "cannot record") + ". Move this seat to claude / copilot / openai.",
                                   field="agents", fix=fix))
     return out
+
+
+def check_claude_env_scrub(*, which: Callable[[str], str | None] | None = None,
+                           platform: str | None = None) -> list[dict]:
+    """Claude on the HOST: the CLI's subprocess env scrub needs its shell sandbox (bwrap + socat on Linux).
+    Without them sonata does not enable the scrub (or every Bash call would fail) — say so, with the fix."""
+    from . import claude_adapter
+
+    ok, why = claude_adapter.subprocess_scrub_support(platform=platform, which=which)
+    if ok:
+        return []
+    return [_check("runtimes.claude_env_scrub", "warn", "runtimes", "Claude shell env scrub unavailable",
+                   f"{why}. Agents' shells still work and never see sonata's own provider credentials (env "
+                   "quarantine), but the Claude CLI's own login token is not scrubbed from them. Install the "
+                   f"packages (`{claude_adapter.SCRUB_INSTALL_HINT}`) and restart sonata to enable the scrub.")]
 
 
 def _seat_identity(seat: dict, roster: list[dict]) -> dict:
@@ -779,6 +900,17 @@ def check_autonomy(pentest: dict) -> list[dict]:
                           "auto_approve_out_of_scope is ON: traffic to out-of-scope (third-party) destinations is "
                           "auto-approved. Confirm this is authorised.", field="auto_approve_out_of_scope"))
 
+    ungated = sorted({_seat_runtime(a) for a in (pentest.get("agents") or []) if isinstance(a, dict)}
+                     & {"cursor", "codex"})
+    if ungated and level in ("supervised", "assisted"):
+        out.append(_check("autonomy.ungated_runtime", "warn", "autonomy",
+                          f"{' / '.join(r.capitalize() for r in ungated)} seats run without per-command approval",
+                          f"The {', '.join(ungated)} runtime{'s' if len(ungated) > 1 else ''} cannot pause for the "
+                          f"operator: their own shell and file tools run without sonata's per-command gate "
+                          f"(only sonata's pipeline / HTTP tools are checked), so this {level} engagement's "
+                          "approvals do not cover them. Use Claude, Copilot or an OpenAI-compatible seat where "
+                          "you need approvals, and enable the Docker sandbox.", field="agents"))
+
     if level == "autonomous" and not _au.watchdog_on(pentest):
         out.append(_check("autonomy.watchdog_off", "info", "autonomy", "Watchdog off (autonomous)",
                           "The watchdog is off for an autonomous run — a stalled or idle stage will not be "
@@ -791,10 +923,13 @@ def check_autonomy(pentest: dict) -> list[dict]:
 # ==================================================================================================
 def _orchestrator_seat_runtime(pentest: dict) -> str:
     """The runtime the orchestrator (overseer) seat will run on: an 'overseer'/'orchestrator' roster seat's
-    runtime, else 'claude' (the default overseer runtime)."""
+    runtime (even an unsupported one — that is what check_orchestrator reports), else what
+    orchestrator.overseer_seat picks from the roster."""
+    from . import orchestrator as _orch
+
     seat = next((a for a in _roster(pentest) if (a.get("role") or "").strip().lower()
                  in ("overseer", "orchestrator") and (a.get("runtime") or "").strip()), None)
-    return _seat_runtime(seat) if seat else "claude"
+    return _seat_runtime(seat) if seat else _orch.overseer_seat(pentest)["runtime"]
 
 
 def check_orchestrator(pentest: dict) -> list[dict]:
@@ -830,18 +965,46 @@ def check_orchestrator(pentest: dict) -> list[dict]:
 # ==================================================================================================
 # ISOLATION
 # ==================================================================================================
-def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | None = None) -> list[dict]:
+def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | None = None,
+                    isolation: Callable[[], dict] | None = None) -> list[dict]:
     from . import autonomy as _au
     from . import sandbox as _sandbox
     out: list[dict] = []
     docker_available = docker_available or _sandbox.available
     sandbox_on = (pentest.get("sandbox") or "off") == "docker"
+    if pentest.get("sandbox_full_control") and not sandbox_on:
+        out.append(_check("isolation.full_control_no_docker", "info", "isolation", "Full control has no effect",
+                          "sandbox_full_control only applies to the Docker sandbox; with sandbox=off agents run on "
+                          "the host as your user and every approval gate applies.", field="sandbox_full_control"))
     if sandbox_on:
-        if not docker_available():
+        docker_ok = docker_available()
+        if not docker_ok:
             out.append(_check("isolation.docker_unavailable", "error", "isolation", "Docker not available",
                               "sandbox=docker, but Docker is not reachable (CLI missing or daemon down) — "
                               "sandboxed commands would be refused (fail closed). Start Docker, or turn the "
                               "sandbox off.", field="sandbox", fix=_fix("Turn the sandbox off", {"sandbox": "off"})))
+        if pentest.get("sandbox_full_control"):
+            if (pentest.get("sandbox_network") or "bridge") == "host":
+                out.append(_check("isolation.full_control_host_network", "error", "isolation",
+                                  "Full control cannot use the host network",
+                                  "sandbox_full_control runs agents as root in the container; sharing the host's "
+                                  "network namespace would expose every host-local service to them, so the "
+                                  "container is refused. Use the bridge network.", field="sandbox_network",
+                                  fix=_fix("Use the bridge network", {"sandbox_network": "bridge"})))
+            iso = (isolation or _sandbox.isolation_info)() if docker_ok else {}
+            lvl = str(iso.get("full_control_level") or iso.get("level") or "unknown")
+            if lvl == "standard":
+                out.append(_check("isolation.full_control_standard", "warn", "isolation",
+                                  "Full control on a standard Docker engine", _sandbox.FULL_CONTROL_STANDARD_WARNING,
+                                  field="sandbox_full_control"))
+            elif lvl in ("gvisor", "rootless", "userns"):
+                out.append(_check("isolation.full_control_level", "info", "isolation",
+                                  f"Full control isolation: {_sandbox.ISOLATION_LABELS.get(lvl, lvl)}",
+                                  "Agents run as root inside the container"
+                                  + (" under gVisor (runtime runsc): their syscalls never reach the host kernel."
+                                     if lvl == "gvisor" else
+                                     "; container root maps to an unprivileged user on the host."),
+                                  field="sandbox_full_control"))
         if not pentest.get("sandbox_strict"):
             # Native-runtime workers may fall back to the host when not containerizable.
             if any(rt in ("claude", "copilot", "codex", "cursor") for rt in _roster_runtimes(pentest)):
@@ -862,6 +1025,19 @@ def check_isolation(pentest: dict, *, docker_available: Callable[[], bool] | Non
 # ==================================================================================================
 # TARGET LIFECYCLE
 # ==================================================================================================
+# A start command that runs the target in a container / VM rather than directly as the operator's user.
+_CONTAINERIZED_START = re.compile(
+    r"(?:^|[\s;&|(/\\])(?:docker|podman|nerdctl)(?:\.exe)?\s+(?:container\s+)?(?:run|start|compose\b)|"
+    r"(?:^|[\s;&|(/\\])docker-compose(?:\.exe)?\s|(?:^|[\s;&|(/\\])(?:kubectl|vagrant|lxc|incus)\s|"
+    r"\bmake\s+sample-target\b|\bsample-target/container\.sh\b", re.I)
+
+
+def looks_containerized(start_cmd: str | None) -> bool:
+    """Does a managed-target start command run the target in a container/VM (docker/podman run, compose,
+    kubectl, vagrant, the bundled `make sample-target`) rather than as the operator's own process?"""
+    return bool(_CONTAINERIZED_START.search(str(start_cmd or "")))
+
+
 def check_target_lifecycle(pentest: dict) -> list[dict]:
     import os
     out: list[dict] = []
@@ -870,6 +1046,16 @@ def check_target_lifecycle(pentest: dict) -> list[dict]:
         return out
     health_url = (pentest.get("target_health_url") or "").strip()
     health_tcp = (pentest.get("target_health_tcp") or "").strip()
+    if not looks_containerized(start):
+        out.append(_check("target.runs_on_host", "warn", "target-lifecycle", "Managed target runs on your machine",
+                          "The managed target is started on the HOST as the operator's user (the Docker sandbox "
+                          "contains the agents, not the target). If it has a remote-code-execution class "
+                          "vulnerability, exploiting it gives the agents a shell with your rights (files, "
+                          "credentials, and root-equivalent access when you are in the docker or sudo group). "
+                          "Run such targets in a container instead (unprivileged user, --cap-drop ALL, "
+                          "--security-opt no-new-privileges, --read-only, no host mounts, port on 127.0.0.1 "
+                          "only) — e.g. `make sample-target` for the bundled demo app.",
+                          field="target_start_cmd"))
     if not health_url and not health_tcp:
         out.append(_check("target.no_health_check", "warn", "target-lifecycle", "No health check",
                           "A target start command is set but there is no health check (URL or host:port), so the "

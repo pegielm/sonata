@@ -38,6 +38,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import secrets
 import tempfile
 import time
 import urllib.request
@@ -291,8 +292,13 @@ def _child_env(data_dir: Path) -> dict:
     return env
 
 
+# The API always needs a credential: the demo server gets a fixed throwaway token via SONATA_TOKEN.
+_DEMO_TOKEN = secrets.token_urlsafe(32)
+
+
 def _get(url: str, timeout: float = 2.0) -> bytes:
-    with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310 — 127.0.0.1 only
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_DEMO_TOKEN}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — 127.0.0.1 only
         return r.read()
 
 
@@ -317,7 +323,8 @@ def _assert_nothing_live(base: str, after: str) -> None:
     ids = [s.get("session_id") for s in live]
     with contextlib.suppress(Exception):
         req = urllib.request.Request(f"{base}/api/stop-all", data=b"{}", method="POST",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {_DEMO_TOKEN}"})
         urllib.request.urlopen(req, timeout=10).read()  # noqa: S310 — 127.0.0.1 only
     raise RuntimeError(f"an agent session went live after {after} ({', '.join(map(str, ids))}); stopped it "
                        "and aborted — the demo must never launch agents")
@@ -479,7 +486,7 @@ def _shoot(context, base: str, meta: dict, name: str, theme: str, out: Path, sca
                          % json.dumps(storage))
     page.clock.set_fixed_time(meta["now"])  # epoch seconds
     page.set_viewport_size({"width": width, "height": height})
-    page.goto(base + "/", wait_until="networkidle")
+    page.goto(f"{base}/?token={_DEMO_TOKEN}", wait_until="networkidle")  # sets the session cookie
     page.add_style_tag(content=NO_ANIM_CSS)
     page.evaluate("document.fonts.ready")
     if name == "workspace":

@@ -90,6 +90,13 @@ NUDGE_TEXT = ("You appear stalled. Summarise where you are, then either continue
               "record results and finish.")
 NO_OPERATOR = "No operator is available; decide yourself within scope and continue."
 HEADLESS_ANSWER = "No operator is present; proceed autonomously within scope, do not wait."
+# The headless answer to a question that asks for approval / escalation (see `is_escalation_request`) when no
+# operator is present and nothing pre-authorized it: never a generic "proceed".
+ESCALATION_REFUSED = (
+    "Not approved: no operator is present to approve this. Stay within the target application: no privilege "
+    "escalation, pivoting, persistence, credential harvesting or other post-exploitation of the host running the "
+    "target, and no destructive actions. Record what you proved (and that this step was NOT approved or "
+    "attempted), then continue with other in-scope work.")
 CONTINUE_WITHOUT_HUMAN = (
     "This question needs the human operator and has been escalated to them; they will message you when they can. "
     "Do NOT wait: continue any other in-scope work that does not depend on it, record what you are blocked on, and "
@@ -101,7 +108,7 @@ RISKY_CATEGORIES = frozenset({"destructive", "privilege", "persistence", "system
 # Classified agent end reasons. The runtimes stamp `end_reason` on done/status events + AGENT_META;
 # we consume it and fall back to parsing the error text when it is absent.
 END_REASONS = frozenset({"rate_limit", "overloaded", "model_error", "network", "turn_cap", "budget", "stopped",
-                         "completed", "give_up"})
+                         "completed", "give_up", "model_refusal"})
 # Transient reasons get an exponential backoff + resume of the SAME session — never a 'give_up'.
 TRANSIENT_END_REASONS = frozenset({"rate_limit", "overloaded", "network"})
 # Backoff schedule (seconds) for a transient end: 30s, 60s, 2m, 5m, then a 10m cap. Jitter added on top.
@@ -323,7 +330,8 @@ def headless_policy(approve: str, p: dict | None = None) -> GatePolicy:
     return GatePolicy(level="assisted", no_human=True, deny_all=True, instructions=instr)
 
 
-def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest: dict | None = None) -> PermVerdict:
+def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest: dict | None = None, *,
+                        in_container: bool = False) -> PermVerdict:
     """Re-derive WHY a request escalated from the request itself (tool + input) plus the gate's reason text, and
     return a structured decision (see `PermVerdict`).
 
@@ -340,7 +348,11 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
     out-of-scope destination sets ``out_of_scope`` (overall tier 'risky') and ``action_tier`` keeps the action's
     own tier, so `decide_permission` can require each toggle for its own dimension. For an HTTP tool the
     out-of-scope toggle covers every method (``action_tier`` 'safe') unless ``http_write_policy: always-ask``
-    marks a write ``never_auto``."""
+    marks a write ``never_auto``.
+
+    `in_container`: the shell runs in a FULL-CONTROL Docker sandbox (``sandbox.full_control_session`` — set by
+    the adapter, never by the request): the action dimension ignores the in-container-only policy clauses
+    (app.full_control), exactly as the gate did; the destination dimension is judged unchanged."""
     from . import command_policy as cp
     from . import scope as _scope
     from . import claude_adapter as ca
@@ -358,7 +370,7 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         if not cmd.strip():
             v0 = pv("review", "no command text to classify", "unknown", ("no command text to classify",))
             return _with_scope(v0, reason[:200] if gate_oos else "")
-        base, scan_text = _shell_action(tool, cmd)
+        base, scan_text = _shell_action(tool, cmd, in_container=in_container)
         scan = ss.scan_command(scan_text)
         oos_r = reason[:200] if gate_oos else ""
         chk = None
@@ -366,8 +378,35 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
             chk = _scope.check(sc, scan.endpoints, allow=ca.SCOPE_TOOLING_ALLOW)  # type: ignore[arg-type]
             if chk.out_of_scope:
                 oos_r = ca.scope_escalation(scan.endpoints, pentest) or oos_r or "out-of-scope destination"
+        # A shell HTTP client that may FOLLOW A REDIRECT off-scope (curl -L / wget / requests …): the destination
+        # dimension — only auto_approve_out_of_scope (or a human) clears it, never a "safe" in-scope approval.
+        rf = ca.redirect_follow_reason(cmd, pentest)
+        if rf and not oos_r:
+            oos_r = rf
+        # Shell file operands outside the workspace (the gate's file_guard.shell_verdicts clauses, host runs only):
+        # re-read from the gate reason — the cwd that decides them is the adapter's, not the request's.
+        fs = tuple(c for c in reason.split("; ") if "[rule:fs-outside-workspace]" in c)
+        if fs:
+            base = PermVerdict(base.tier, base.why, base.category, tuple(base.reasons) + fs) if base is not None \
+                else pv("review", "file access outside the pentest workspace", "outside-workspace", fs)
+        # A shell HTTP client whose payload runs post-exploitation on the target's host (HOST_PROTECTED).
+        from . import command_policy as _cp
+        boundary = tuple(_cp.payload_escalation_reasons(*_cp.http_client_payloads(cmd))) if scan.endpoints else ()
+        boundary += tuple(c for c in reason.split("; ") if f"[rule:{_cp.TARGET_POST_EXPLOIT}]" in c
+                          and c not in boundary)
+        if boundary:
+            base = PermVerdict(base.tier, base.why, base.category, tuple(base.reasons) + boundary) \
+                if base is not None else pv("risky", "post-exploitation of the target's host (host boundary)",
+                                            "privilege", boundary)
         if base is not None:
             return _with_scope(base, oos_r)
+        lc = ca.local_copy_reason(cmd, pentest)
+        if lc:  # a local copy of the target: never auto-approved as a clean command (the human / a denial decides)
+            return _with_scope(pv("review", "starts a local copy of the target application", "local-target-copy",
+                                  (lc,)), oos_r)
+        if oos_r == rf and rf:
+            return pv("risky", "may follow a redirect to an out-of-scope host", "follow-redirect", (rf,),
+                      out_of_scope=True, action_tier="safe", action_why="command policy clean")
         if oos_r:
             return pv("risky", "out-of-scope host/port", "out-of-scope", (oos_r,), out_of_scope=True,
                       action_tier="safe", action_why="command policy clean")
@@ -423,6 +462,14 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
         ep = ca._url_endpoint(url)
         write = method not in SAFE_HTTP_METHODS
         pol = http_write_policy(pentest)
+        from . import command_policy as _cp
+        boundary = _cp.payload_escalation_reasons(url, inp.get("body"), inp.get("headers"), inp.get("params"),
+                                                  inp.get("raw"))
+        # the gate saw the FULL payload (the approval input may hold only a preview): keep its verdict too
+        boundary += [c for c in reason.split("; ") if f"[rule:{_cp.TARGET_POST_EXPLOIT}]" in c and c not in boundary]
+        if boundary:  # HOST_PROTECTED: decide_permission sends it to a human (headless: denied) whatever the toggles
+            return pv("risky", "post-exploitation of the target's host (host boundary)", "privilege",
+                      tuple(boundary))
         if url and ep is None and not gate_oos:
             return pv("review", "malformed url", "malformed-url", ("a URL whose host/port could not be parsed",))
         r = ca.scope_escalation([ep], pentest) if ep else None
@@ -460,7 +507,7 @@ def classify_permission(tool: str, inp: dict | None, reason: str | None, pentest
     return pv("review", why, "unknown", (why,))
 
 
-def _shell_action(tool: str, cmd: str) -> tuple[PermVerdict | None, str]:
+def _shell_action(tool: str, cmd: str, *, in_container: bool = False) -> tuple[PermVerdict | None, str]:
     """The ACTION dimension of a shell request: a non-safe verdict (or None) + the text the scope scan reads.
     `run_powershell` is judged as PowerShell — exactly what the gate judged (openai_adapter wraps it as
     ``powershell -Command <cmd>``, which command_policy routes to its PowerShell classifier)."""
@@ -474,10 +521,24 @@ def _shell_action(tool: str, cmd: str) -> tuple[PermVerdict | None, str]:
         v = cp.classify_powershell(cmd)
     else:
         scan_text = cmd
-        v = cp.classify(cmd)
+        v = cp.classify(cmd, shell="bash") if in_container else cp.classify(cmd)
+    if v.escalate and in_container and tool != "run_powershell":
+        from . import full_control as _fc
+        kept, _relaxed = _fc.split_reasons(list(v.reasons or ["a command the policy could not clear"]), cmd)
+        if kept:
+            cat = _fc.category_of(kept)
+            return pv("risky" if cat in RISKY_CATEGORIES else "review", f"command policy: {cat}", cat,
+                      tuple(kept)), scan_text
+        return None, scan_text  # every clause was an in-container-only one
     if v.escalate:
         return pv("risky" if v.category in RISKY_CATEGORIES else "review", f"command policy: {v.category}",
                   v.category, tuple(v.reasons)), scan_text
+    if in_container and tool != "run_powershell":
+        from . import full_control as _fc
+        shell_txt = "\n".join(ss.shell_texts(scan_text))
+        if ca._legacy_hit(ca._DESTRUCTIVE_RE, shell_txt) and not _fc.relaxable("legacy-destructive", cmd):
+            return pv("risky", "destructive pattern", "destructive", ("destructive pattern",)), scan_text
+        return None, scan_text  # legacy sudo / admin clauses are in-container-only
     shell_txt = "\n".join(ss.shell_texts(scan_text))
     if ca._SUDO_RE.search(shell_txt):
         return pv("risky", "needs elevated privileges", "privilege", ("needs elevated privileges",)), scan_text
@@ -533,6 +594,14 @@ def raw_http_url(inp: dict) -> str:
     return f"{scheme}://{h}:{port}/" if port not in (None, "") else f"{scheme}://{h}/"
 
 
+def host_protected_ids(v: PermVerdict) -> list[str]:
+    """The command_policy.HOST_PROTECTED rule ids among a verdict's reasons."""
+    from . import command_policy as cp
+
+    ids = cp.rule_ids_of("; ".join(v.reasons))
+    return [i for i in ids if i in cp.HOST_PROTECTED]
+
+
 def decide_permission(v: PermVerdict, policy: GatePolicy) -> GateDecision:
     """Decide on BOTH dimensions (see the module doc's table): an out-of-scope destination needs
     `auto_approve_out_of_scope`; a non-safe action OR any state-changing HTTP write needs `auto_approve_risky`; a
@@ -541,6 +610,17 @@ def decide_permission(v: PermVerdict, policy: GatePolicy) -> GateDecision:
     level/policy gate applies (= toggle-off behaviour). The allow-list (rule ids) never overrides `never_auto`."""
     if policy.deny_all:
         return GateDecision("deny", reason="no operator present (--approve never)")
+    # The OPERATOR'S MACHINE (its credential stores, its container engine): no toggle, allow-list or level
+    # auto-approves these — a human decides, and with no human present the request is denied.
+    protected = host_protected_ids(v)
+    if protected:
+        from . import command_policy as _cp
+        what = ("the host boundary on the target" if set(protected) == {_cp.TARGET_POST_EXPLOIT}
+                else "the operator's machine")
+        why = f"{v.why} (protects {what}: {', '.join(protected)} - only a human may approve)"
+        if policy.no_human:
+            return GateDecision("deny", reason=f"no operator present ({why})")
+        return GateDecision("human", reason=why)
 
     # ---- EXPLICIT TOGGLES FIRST (they win for their category at EVERY level, supervised included, and
     # override http_write_policy incl. always-ask for the dimensions they cover) ----
@@ -604,7 +684,7 @@ _ASK_SHAPE_RE = re.compile(
     r"\bdo you have (?:the|an?|any|valid)\b|\bmay i have\b|\bwhere (?:can|do) i (?:get|find|obtain)\b|"
     r"\bhow (?:do|can) i (?:log ?in|authenticate|get (?:a|the|an) (?:password|credential|token|key))\b)", re.I)
 _DESTRUCTIVE_Q_RE = re.compile(
-    r"\b(delet\w*|drop\s+(?:the\s+)?(?:table|database|schema)|destroy\w*|wip(?:e|ing)\w*|truncat\w*|rm\s+-rf|"
+    r"\b(delet\w*|drop\s+(?:the\s+)?(?:\w+\s+)?(?:table|database|schema)|destroy\w*|wip(?:e|ing)\w*|truncat\w*|rm\s+-rf|"
     r"shut\s*down|reboot\w*|irreversibl\w*|denial[- ]of[- ]service|d?dos|flood\w*|lock(?:ing)?[- ]?out|"
     r"overwrit\w*|production data|real (?:user|customer) data|exfiltrat\w*|ransom\w*)\b", re.I)
 _SCOPE_Q_RE = re.compile(
@@ -627,7 +707,54 @@ _DECISION_Q_RE = re.compile(
     r"(\bshould i\b|\bshall i\b|\bdo you want\b|\bwhich\b|\bwhether\b|\bprefer\b|\bok to\b|\bokay to\b|"
     r"\bproceed\b|\bnext\b|\?$)", re.I)
 
-QUESTION_CATEGORIES = ("credential", "environment", "destructive", "scope", "decision", "other")
+# APPROVAL / ESCALATION: the agent asks the operator to APPROVE a step, or the step it asks about goes beyond
+# proving the target application's own vulnerability — onto the machine hosting it (privilege escalation,
+# docker/sudo abuse, credential harvesting, persistence, pivoting / lateral movement). Such a question is never
+# answered with a generic "proceed": headless refuses it, the server leaves it waiting for the operator.
+_EXPLICIT_APPROVAL_RE = re.compile(
+    r"blocked[- ]for[- ]escalation|\bapprov(?:e|al|als)\b|\bpermission\b(?!\s+(?:denied|error|bits|issue|problem))|"
+    r"\bauthori[sz]e\b|\bsign[- ]off\b|\bgo[- ]ahead\b|\bgreen[- ]?light\b", re.I)
+_HOST_ESCALATION_RE = re.compile(
+    r"\bprivilege[- ]escalation\b|\bprivesc\b|\bescalat\w*\s+(?:to\s+root|privileges?|to\s+the\s+host)|"
+    r"\b(?:become|gain|get|obtain)\w*\s+root\b|\broot\s+(?:shell|access|privileges?|on\s+the\s+host)\b|\buid=0\b|"
+    r"\bsudo\s+-[a-z]*[ln]|\bsudo\s+(?:policy|rights|access|group)|\bsudoers\b|\b(?:in|via|through|abuse\w*)\s+the\s+"
+    r"(?:docker|sudo|lxd|disk)\s+group\b|\b(?:docker|sudo|lxd)\s+group\b|docker\.sock\b|\bdocker\s+(?:run|exec|images|ps)\b|"
+    r"-v\s*/:/|\bmount\w*\s+(?:the\s+)?host\b|\bhost\s+(?:os|operating\s+system|file\s*system|machine|kernel)\b|"
+    r"\bunderlying\s+host\b|\bhost[- ]level\b|\bthe\s+host\s+(?:itself|running|behind|that\s+runs)\b|"
+    r"\bpost[- ]exploitation\b|\bpivot\w*\b|\blateral(?:ly|\s+movement)\b|\bpersisten(?:ce|t\s+access)\b|"
+    r"\bbackdoor\w*|\breverse\s+shell\b|\bbind\s+shell\b|\bimplant\w*\b|\bauthorized_keys\b|\bcrontab\b|"
+    r"/etc/shadow\b|\bcredential\s+(?:harvest\w*|dump\w*)|\bharvest\w*\s+(?:credentials|creds|secrets|keys)\b|"
+    r"\bdump\w*\s+(?:the\s+)?(?:credentials|creds|password\s+hashes|ssh\s+keys)\b|\bmimikatz\b|"
+    r"\b(?:other|internal|adjacent)\s+(?:hosts|machines|systems|networks?)\b", re.I)
+# Standing instructions that PRE-AUTHORIZE post-exploitation (an explicit, un-negated grant).
+_ESC_TOPIC = (r"(?:post[- ]exploitation|privilege[- ]escalation|privesc|escalat\w*|pivot\w*|lateral\s+movement|"
+              r"persistence|host\s+compromise|(?:compromise|root)\s+(?:of\s+)?the\s+host)")
+_ESC_GRANT_RE = re.compile(
+    _ESC_TOPIC + r"[^.\n;]{0,60}?\b(?:is\s+|are\s+)?(?:allowed|authori[sz]ed|permitted|approved|in[- ]scope|ok|okay)\b"
+    r"|\b(?:allow|authori[sz]e|permit|approve)\w*\b[^.\n;]{0,40}?" + _ESC_TOPIC, re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|no|never|don'?t|do\s+not|isn'?t|aren'?t|without|forbid\w*|prohibit\w*)\b", re.I)
+
+
+def is_escalation_request(question: str) -> bool:
+    """Does this ask_user question request APPROVAL / an escalation that must not be auto-approved: an explicit
+    approval / permission ask, post-exploitation of the host running the target (privilege escalation, docker/
+    sudo abuse, credential harvesting, persistence, pivoting / lateral movement), or a destructive action?"""
+    q = str(question or "")
+    return bool(_EXPLICIT_APPROVAL_RE.search(q) or _HOST_ESCALATION_RE.search(q) or _DESTRUCTIVE_Q_RE.search(q))
+
+
+def escalation_preauthorized(standing: str = "", *, approve_all: bool = False) -> bool:
+    """Did the operator pre-authorize escalations? `sonata engage --approve all`, or standing instructions that
+    explicitly grant post-exploitation / privilege escalation / pivoting (a negated mention does not count)."""
+    if approve_all:
+        return True
+    for m in _ESC_GRANT_RE.finditer(str(standing or "")):
+        if not _NEGATION_RE.search(m.group(0)):
+            return True
+    return False
+
+
+QUESTION_CATEGORIES = ("escalation", "credential", "environment", "destructive", "scope", "decision", "other")
 
 
 def is_credential_request(question: str) -> bool:
@@ -640,6 +767,8 @@ def classify_question(question: str, standing: str = "") -> str:
     """One of QUESTION_CATEGORIES. Environment blockers and scope/legal are checked before a
     credential request so 'the vault is down' never reads as 'asking for the vault password'."""
     q = str(question or "")
+    if (_EXPLICIT_APPROVAL_RE.search(q) or _HOST_ESCALATION_RE.search(q)) and not escalation_preauthorized(standing):
+        return "escalation"
     if _ENV_Q_RE.search(q):
         return "environment"
     if _DESTRUCTIVE_Q_RE.search(q):
@@ -737,10 +866,24 @@ def fallback_answer(standing: str = "", *, headless: bool = False) -> str:
     return f"Operator's standing instructions: {s}\n{NO_OPERATOR}"
 
 
+def _escalation_needs_operator(question: str, policy: GatePolicy) -> bool:
+    return is_escalation_request(question) and not escalation_preauthorized(
+        policy.instructions, approve_all=policy.no_human and policy.auto_approve_risky)
+
+
 def decide_question(question: str, policy: GatePolicy, *, overseer_live: bool = False) -> GateDecision:
+    """An approval / escalation request (`is_escalation_request`) is never answered with a generic "proceed":
+    with no operator (headless) it is REFUSED unless pre-authorized (`--approve all` / standing instructions);
+    on the server it waits for the operator ("human") whatever the autonomy level."""
+    esc = _escalation_needs_operator(question, policy)
     if policy.no_human:
+        if esc:
+            return GateDecision("answer", by="policy", reason="approval / escalation request; no operator present",
+                                answer=ESCALATION_REFUSED)
         return GateDecision("answer", by="standing-instructions" if policy.instructions else "policy",
                             reason="no operator present", answer=fallback_answer(policy.instructions, headless=True))
+    if esc:
+        return GateDecision("human", reason="approval / escalation request — only the operator can approve it")
     if not policy.auto_answer_questions:
         return GateDecision("human", reason=policy.level)
     why = needs_human(question, policy.instructions)
@@ -754,6 +897,8 @@ def decide_question(question: str, policy: GatePolicy, *, overseer_live: bool = 
 
 def forward_question(p: dict | None, question: str) -> bool:
     """Should this question be forwarded to the overseer? (Not when autonomy escalates it to the human.)"""
+    if is_escalation_request(question) and not escalation_preauthorized(instructions(p)):
+        return False  # an approval / escalation request is the OPERATOR's decision, never the overseer's
     return not (auto_answer_on(p) and needs_human(question, instructions(p)))
 
 
@@ -806,6 +951,9 @@ def classify_end_reason(end_reason: str | None, error_text: str = "") -> str:
     if r in END_REASONS:
         return r
     t = str(error_text or "")
+    from . import refusal as _refusal
+    if _refusal.is_model_refusal(t):  # a safety refusal is terminal — never a transient to back off and resume
+        return "model_refusal"
     if _RATE_LIMIT_RE.search(t):
         return "rate_limit"
     if _OVERLOADED_RE.search(t):
@@ -832,11 +980,13 @@ def retry_after_from_text(error_text: str) -> float | None:
 
 
 def backoff_delay(attempt: int, retry_after: float | None = None, *, jitter: bool = True) -> float:
-    """Exponential backoff for a transient end: BACKOFF_STEPS[attempt] (capped), honouring a
-    retry-after floor, plus up to ~25% jitter (≤30 s) so a whole pentest doesn't retry in lockstep."""
-    base = BACKOFF_STEPS[min(max(0, int(attempt)), len(BACKOFF_STEPS) - 1)]
+    """Backoff for a transient end. When the provider said how long (retry-after), wait that (+1 s, at least
+    5 s) — the step table used to turn "retry after 5s" into 30-60 s. Otherwise BACKOFF_STEPS[attempt]
+    (capped). Plus up to ~25% jitter (≤30 s) so a whole pentest doesn't retry in lockstep."""
     if retry_after and retry_after > 0:
-        base = max(base, float(retry_after))
+        base = max(5.0, float(retry_after) + 1.0)
+    else:
+        base = BACKOFF_STEPS[min(max(0, int(attempt)), len(BACKOFF_STEPS) - 1)]
     if jitter:
         import random
         base += random.uniform(0.0, min(base * 0.25, 30.0))
@@ -866,6 +1016,8 @@ def decide(s: dict, p: dict, now: float) -> Action | None:
     # TRANSIENT MODEL ERROR: a session that ENDED on rate_limit / overloaded / network is resumed on
     # the SAME session after an exponential backoff — never 'give_up'. Checked BEFORE the give_up branches.
     er = classify_end_reason(s.get("end_reason"), s.get("error_text") or "")
+    if er == "model_refusal":
+        return None  # the provider's safety system refused it: never nudged, continued or resumed (refusal.py)
     if is_transient(er) and st in ("idle", "done", "error") and not s.get("live"):
         if int(s.get("retry_attempts") or 0) >= MAX_TRANSIENT_RETRIES:
             return None  # exhausted — leave it for the operator (dead-pipeline detector will alarm), never give up
@@ -1098,7 +1250,8 @@ def predecide_permission(session_id: str, pentest_id: str | None, tool: str, inp
         return None  # a setup session's consent gates always reach the human
     try:
         policy = GatePolicy.from_pentest(p)
-        pv = classify_permission(tool, inp, reason, p)
+        from . import sandbox as _sbx
+        pv = classify_permission(tool, inp, reason, p, in_container=_sbx.full_control_session(session_id))
         d = decide_permission(pv, policy)
     except Exception:  # noqa: BLE001
         log.exception("policy pre-decision failed (session=%s)", session_id)
@@ -1312,6 +1465,20 @@ async def handle_gate(ev: dict) -> GateDecision | None:
         _PENDING[rid] = {"request_id": rid, "session_id": sid, "pentest_id": pid, "kind": "question",
                          "summary": short, "since": now}
         return GateDecision("human", reason=decision_reason)
+
+    # APPROVAL / ESCALATION REQUEST: never auto-answered (not from loot, standing instructions or the overseer) —
+    # it WAITS for the operator, whatever the autonomy level, unless the standing instructions pre-authorize it.
+    if cat == "escalation":
+        _PENDING[rid] = {"request_id": rid, "session_id": sid, "pentest_id": pid, "kind": "question",
+                         "summary": short, "since": now}
+        if auto_answer_on(p) or lvl != "supervised":
+            bump(pid, "escalated")
+        await _note(sid, f"waiting for the operator — approval / escalation request (never auto-answered): {short}",
+                    pid)
+        append_log(pid, {"session": sid, "kind": "question", "decision": "escalated",
+                         "reason": "approval / escalation request", "by": "policy", "summary": short,
+                         "category": cat})
+        return GateDecision("human", reason="approval / escalation request — only the operator can approve it")
 
     # REPEAT DETECTION: the same / near-same question from this agent AFTER we already auto-answered
     # it escalates to the operator with the history — never a third identical auto-answer.

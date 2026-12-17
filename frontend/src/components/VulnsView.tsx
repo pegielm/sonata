@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { vscodeFileHref } from "../links";
 import { findingTarget, findingTimeline, groupFindings, type FindingGroupBy } from "../runInsights";
 import type { Finding, IntegrityRow, RetestResult } from "../types";
 import { store, usePentests, useFindings, useSessions, useData } from "../store";
@@ -816,7 +817,7 @@ export function VulnsView() {
                         <div className="fb-k">PoC code</div>
                         <div className="fb-text">
                           {f.poc_abs_path ? (
-                            <a className="poc-link mono" href={`vscode://file/${f.poc_abs_path}`} title={f.poc_abs_path}>
+                            <a className="poc-link mono" href={vscodeFileHref(f.poc_abs_path) ?? undefined} title={f.poc_abs_path}>
                               <Icon name="folder" size={12} /> {f.poc_path}
                             </a>
                           ) : (

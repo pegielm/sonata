@@ -154,11 +154,12 @@ def test_single_port_inference_only_without_a_port():
     'curl -s "http://pdf.example.local:8003/?url=http://google.com"',
     'curl -s -H "Host: evil.example.com" http://vault.example.local:8002/',
     'echo "http://google.com" > payloads.txt',
-    "python3 -c \"import requests; requests.post('http://pdf.example.local:8003/', data={'text': 'http://google.com'})\"",
+    "python3 -c \"import requests; requests.post('http://pdf.example.local:8003/', data={'text': 'http://google.com'}, "
+    "allow_redirects=False)\"",
     "python3 << 'EOF'\nimport requests\nfor u in ['http://127.0.0.1/flag', 'http://google.com']:\n"
-    "    requests.post('http://pdf.example.local:8003/', data={'text': u})\nEOF",
+    "    requests.post('http://pdf.example.local:8003/', data={'text': u}, allow_redirects=False)\nEOF",
     "python3 << 'EOF'\nimport requests\nURL = 'http://vault.example.local:8002/index.php'\n"
-    "host = '127.0.0.1'\nr = requests.post(URL, data={'Username': 'admin', 'host': host})\nEOF",
+    "host = '127.0.0.1'\nr = requests.post(URL, data={'Username': 'admin', 'host': host}, allow_redirects=False)\nEOF",
     "ffuf -u http://vault.example.local:8002/FUZZ -w words.txt -d 'next=http://google.com'",
 ])
 def test_payload_hosts_are_data_not_destinations(cmd):
@@ -188,7 +189,8 @@ def test_real_out_of_scope_destinations_still_escalate(cmd):
 
 
 def test_unresolved_destination_needs_an_in_scope_host_somewhere():
-    dyn = "python3 -c \"import requests, sys; requests.get(sys.argv[1])\""
+    # (redirects pinned: an unpinned requests call would also ask — it may follow a redirect off-scope)
+    dyn = "python3 -c \"import requests, sys; requests.get(sys.argv[1], allow_redirects=False)\""
     assert verdict(*bash(dyn)) == "escalate"
     r = _escalation_reason(*bash(dyn), pentest=PT)
     assert r and "could not be determined" in r

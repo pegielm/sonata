@@ -1,28 +1,32 @@
 """API authentication + local-origin guard — a pure-ASGI middleware covering HTTP AND WebSocket.
 
-The API is equivalent to remote code execution on this host (agents get a shell), so:
+The API is equivalent to remote code execution on this host (agents get a shell), and the agents it runs
+are themselves local processes that read attacker-controlled target output. So EVERY request needs a
+credential, on loopback too:
 
-  * **Token mode** (``SONATA_TOKEN`` set, or the server is bound to a non-loopback host — then a random
-    token is generated at startup and the login URL printed once to the console): every request needs
-    ``Authorization: Bearer <token>`` or the HttpOnly, SameSite=Strict ``sonata_session`` cookie. The browser
-    bootstraps with ``GET /?token=<token>`` (or ``/auth?token=``) → cookie + redirect to ``/``; an
-    unauthenticated browser navigation gets a tiny login page (POST /auth); API calls get 401 JSON. A
-    cookie-authenticated state-changing request / WS upgrade must also come from a same-origin or loopback
-    page (defence in depth on top of SameSite).
-  * **Loopback mode** (no token, bound to 127.0.0.1/localhost/::1 — today's default): no auth, but
-      - the ``Host`` header must be a loopback name (DNS-rebinding defence),
-      - state-changing requests (not GET/HEAD/OPTIONS) and WebSocket upgrades carrying an ``Origin`` must
-        come from a loopback origin (any port — the Vite dev server on :5173 works), so a web page on the
-        internet cannot drive a local sonata,
-      - a connection from a non-loopback client IP is refused (e.g. someone ran uvicorn on 0.0.0.0 directly).
+  * A per-process random token is generated at startup (or taken from ``SONATA_TOKEN`` for a fixed one).
+    It is never placed in any child process environment (``SONATA_TOKEN`` is removed from ``os.environ``
+    once read — see envguard.py), so an agent shell on this host cannot pick it up.
+  * Credentials: ``Authorization: Bearer <token>`` (scripts) or the HttpOnly, SameSite=Strict
+    ``sonata_session`` cookie (the browser UI; it carries an HMAC of the token, never the token).
+  * Browser bootstrap: the CLI prints a sign-in URL ``/?token=<token>`` and ``sonata --open`` opens a
+    ONE-TIME link ``/auth?code=<code>`` (minted in-process, single use, short-lived). Either sets the
+    cookie and redirects to ``/``. An unauthenticated browser navigation gets a tiny login page (POST
+    /auth); API calls get 401 JSON.
+  * A cookie-authenticated state-changing request (not GET/HEAD/OPTIONS) must (a) come from the UI's own
+    origin or a configured dev-server origin (``SONATA_DEV_ORIGINS``, default the Vite dev server on
+    :5173) when it carries an ``Origin``, and (b) carry ``X-Sonata: 1`` or ``Content-Type:
+    application/json`` — neither is possible in a CORS-simple cross-site request. A cookie-authenticated
+    WebSocket upgrade must come from a trusted origin too.
+  * Loopback bind (the default): additionally the ``Host`` header must be a loopback name (DNS-rebinding
+    defence) and a connection from a non-loopback client IP is refused.
 
-Always open: ``GET /api/health``. Exempt from the session token (but not from the Host check): the internal
-agent-tool bridge ``POST /api/session/{sid}/agent-tool`` — it is called by helper scripts and has its own
-per-session token (bridge_auth.py).
+Always open: ``GET /api/health``. Exempt from the session token: the internal agent-tool bridge
+``POST /api/session/{sid}/agent-tool`` — it has its own per-session token (bridge_auth.py).
 
 Wiring: `cli.py` calls ``auth.configure(args.host, args.port)`` before ``uvicorn.run``. Without that call the
 middleware configures itself lazily from ``$SONATA_HOST`` (default 127.0.0.1) on the first request.
-Extra Host names for loopback mode can be allowed with ``SONATA_ALLOWED_HOSTS=name1,name2``.
+Extra Host names for a loopback bind can be allowed with ``SONATA_ALLOWED_HOSTS=name1,name2``.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ import os
 import re
 import secrets
 import socket
+import time
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 
@@ -42,19 +47,27 @@ COOKIE = "sonata_session"
 _COOKIE_MAX_AGE = 30 * 24 * 3600
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _BRIDGE_RE = re.compile(r"^/api/session/[^/]+/agent-tool$")
-# `testserver` is Starlette TestClient's default Host. It is a single-label name an internet attacker's
-# DNS-rebinding domain can't be (their Host header would be the domain they own), so allowing it is harmless.
-_LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1", "testserver"}
+_LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
+# One-time bootstrap codes (`sonata --open`): single use, short-lived.
+_CODE_TTL_S = 10 * 60
+_DEFAULT_DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def testing() -> bool:
+    """The unit-test suite sets SONATA_TESTING=1 (conftest) — only then is Starlette TestClient's default
+    ``testserver`` Host accepted on a loopback bind."""
+    return (os.environ.get("SONATA_TESTING") or "").strip() == "1"
 
 
 class _State:
     configured = False
-    enabled = False
+    enabled = True  # always: there is no unauthenticated mode any more
     token: str | None = None
     generated = False
     host = "127.0.0.1"
     port: int | None = None
     notice_printed = False
+    codes: dict[str, float] = {}
 
 
 _S = _State()
@@ -73,24 +86,47 @@ def is_loopback_host(host: str | None) -> bool:
         return False
 
 
-def configure(host: str | None = None, port: int | None = None) -> None:
-    """Decide the auth mode for this process. `host` is the uvicorn bind host (cli passes args.host)."""
+def _take_env_token() -> str:
+    """Read SONATA_TOKEN and REMOVE it from this process's environment, so no child process (agent CLI,
+    shell, target, terminal) ever inherits it."""
+    tok = (os.environ.pop("SONATA_TOKEN", None) or "").strip()
+    try:
+        from . import envguard  # lazy; quarantined earlier at startup?
+
+        tok = tok or (envguard.stashed("SONATA_TOKEN") or "").strip()
+    except ImportError:  # pragma: no cover
+        pass
+    return tok
+
+
+def configure(host: str | None = None, port: int | None = None, *, announce: bool = True) -> None:
+    """Decide the token for this process. `host` is the uvicorn bind host (cli passes args.host). `announce`
+    prints the sign-in line (False: a process that serves no API, e.g. `sonata engage`)."""
     h = (host if host is not None else os.environ.get("SONATA_HOST") or "127.0.0.1").strip()
-    env_tok = (os.environ.get("SONATA_TOKEN") or "").strip()
+    env_tok = _take_env_token()
     _S.host, _S.port, _S.configured = h, port, True
     _S.notice_printed = False
+    _S.codes = {}
+    _S.enabled = True
     if env_tok:
-        _S.enabled, _S.token, _S.generated = True, env_tok, False
-    elif not is_loopback_host(h):
-        _S.enabled, _S.token, _S.generated = True, secrets.token_urlsafe(32), True
+        _S.token, _S.generated = env_tok, False
     else:
-        _S.enabled, _S.token, _S.generated = False, None, False
-    if _S.enabled:
+        _S.token, _S.generated = secrets.token_urlsafe(32), True
+    if announce:
         _print_notice()
+    else:
+        _S.notice_printed = True  # no server → no sign-in URL (and no token in logs)
+
+
+def configure_quiet() -> None:
+    """For in-process runs with NO API server (headless `sonata engage`): decide the token without printing a
+    sign-in URL. A no-op when the token was already decided (never overrides an explicit configure())."""
+    if not _S.configured:
+        configure(announce=False)
 
 
 def startup() -> None:
-    """Optional lifespan hook: make sure the mode is decided (and the notice printed) at boot rather than on
+    """Optional lifespan hook: make sure the token is decided (and the notice printed) at boot rather than on
     the first request. Idempotent; never overrides an explicit configure()."""
     if not _S.configured:
         configure()
@@ -101,12 +137,22 @@ def enabled() -> bool:
     return _S.enabled
 
 
+def current_token() -> str | None:
+    """The live token (tests and the in-process CLI only — never put it in a child environment)."""
+    _ensure()
+    return _S.token
+
+
+def bound_port() -> int | None:
+    return _S.port
+
+
 def _ensure() -> None:
     if not _S.configured:
         configure()
 
 
-def _login_url() -> str:
+def _display_host() -> str:
     h = _S.host
     if h in ("0.0.0.0", "::", ""):
         try:
@@ -115,8 +161,41 @@ def _login_url() -> str:
             h = "localhost"
     if ":" in h and not h.startswith("["):
         h = f"[{h}]"
+    return h
+
+
+def _origin(base: str | None = None) -> str:
+    if base:
+        return base.rstrip("/")
     port = f":{_S.port}" if _S.port else ""
-    return f"http://{h}{port}/?token={_S.token}"
+    return f"http://{_display_host()}{port}"
+
+
+def _login_url() -> str:
+    return f"{_origin()}/?token={_S.token}"
+
+
+def mint_bootstrap_code() -> str:
+    """A single-use, short-lived sign-in code for ``/auth?code=…`` (what ``sonata --open`` opens), so the
+    reusable token never lands in the browser history."""
+    _ensure()
+    now = time.monotonic()
+    _S.codes = {c: t for c, t in _S.codes.items() if now - t < _CODE_TTL_S}
+    code = secrets.token_urlsafe(24)
+    _S.codes[code] = now
+    return code
+
+
+def bootstrap_url(base: str | None = None) -> str:
+    """One-time sign-in URL. ``base`` = the origin the browser should use (e.g. the Vite dev server)."""
+    return f"{_origin(base)}/auth?code={mint_bootstrap_code()}"
+
+
+def _consume_code(code: str | None) -> bool:
+    if not code:
+        return False
+    t = _S.codes.pop(code, None)
+    return t is not None and time.monotonic() - t < _CODE_TTL_S
 
 
 def _print_notice() -> None:
@@ -124,11 +203,18 @@ def _print_notice() -> None:
         return
     _S.notice_printed = True
     if _S.generated:
-        print(f"[sonata] API auth ON (bound to {_S.host}) - open {_login_url()}  "
-              "(set SONATA_TOKEN to choose a fixed token)", flush=True)
+        print(f"[sonata] API auth: per-process token. Sign in: {_login_url()}  "
+              "(or paste the token part at the login page; set SONATA_TOKEN to choose a fixed token)",
+              flush=True)
     else:
-        print("[sonata] API auth ON (SONATA_TOKEN) — log in at "
-              f"{_login_url().split('?')[0]}?token=<SONATA_TOKEN>", flush=True)
+        print("[sonata] API auth: SONATA_TOKEN. Sign in at "
+              f"{_origin()}/?token=<SONATA_TOKEN>", flush=True)
+
+
+def dev_origins() -> set[str]:
+    raw = os.environ.get("SONATA_DEV_ORIGINS")
+    items = raw.split(",") if raw is not None else list(_DEFAULT_DEV_ORIGINS)
+    return {x.strip().rstrip("/").lower() for x in items if x.strip()}
 
 
 # ---- credential checks ----
@@ -192,17 +278,9 @@ def _allowed_host(host_header: str | None) -> bool:
         return False
     name = _host_name(host_header)
     extra = {x.strip().lower() for x in (os.environ.get("SONATA_ALLOWED_HOSTS") or "").split(",") if x.strip()}
+    if testing():
+        extra.add("testserver")  # Starlette TestClient's default Host — tests only
     return name in _LOOPBACK_NAMES or name in extra or is_loopback_host(name)
-
-
-def _loopback_origin(origin: str) -> bool:
-    try:
-        u = urlsplit(origin)
-    except ValueError:
-        return False
-    if u.scheme not in ("http", "https") or not u.hostname:
-        return False  # includes the opaque "null" origin (sandboxed iframes, file://)
-    return is_loopback_host(u.hostname)
 
 
 def _same_origin(origin: str, host_header: str | None) -> bool:
@@ -211,6 +289,23 @@ def _same_origin(origin: str, host_header: str | None) -> bool:
     except ValueError:
         return False
     return bool(host_header) and u.scheme in ("http", "https") and u.netloc.lower() == host_header.strip().lower()
+
+
+def _trusted_origin(origin: str, host_header: str | None) -> bool:
+    """The UI's own origin (same scheme-less host:port as the request's Host) or a configured dev-server
+    origin. Any other page — including another port on loopback — is not trusted."""
+    if _same_origin(origin, host_header):
+        return True
+    return origin.strip().rstrip("/").lower() in dev_origins()
+
+
+def _csrf_header_ok(h: dict[str, str]) -> bool:
+    """A state-changing cookie request must carry something a cross-site, CORS-simple request cannot:
+    the custom ``X-Sonata`` header, or a JSON content type."""
+    if (h.get("x-sonata") or "").strip():
+        return True
+    ctype = (h.get("content-type") or "").split(";", 1)[0].strip().lower()
+    return ctype == "application/json"
 
 
 SANDBOX_BRIDGE_HOST = "host.docker.internal"
@@ -340,28 +435,26 @@ class AuthMiddleware:
                 return await _ws_reject(receive, send)
             return await _json(send, status, detail)
 
-        if not _S.enabled:
-            # ---- loopback mode: no credentials, but only this machine's own pages may drive it ----
+        # ---- loopback bind: only this machine, only loopback Host names (DNS-rebinding defence) ----
+        if is_loopback_host(_S.host):
             # Narrow exception: the tool bridge called from a sandboxed worker's container (Host
             # host.docker.internal, from loopback or a private docker-bridge address) — bridge route only.
             sbx_bridge = _sandbox_bridge_call(path, method, is_ws, host_header) and _client_is_private(scope)
             if _client_is_remote(scope) and not sbx_bridge:
-                return await deny(403, "sonata runs without auth in loopback mode — set SONATA_TOKEN to expose it")
+                return await deny(403, "sonata is bound to loopback - remote clients are refused")
             if not _allowed_host(host_header) and not sbx_bridge:
                 return await deny(421, "Host header is not a loopback name (DNS-rebinding guard)")
-            if (is_ws or method not in _SAFE_METHODS) and origin is not None and not _loopback_origin(origin):
-                return await deny(403, "cross-origin request refused")
-            if not is_ws and path == "/auth":
-                return await _redirect_home(send, scope, with_cookie=False)
-            return await self.app(scope, receive, send)
 
-        # ---- token mode ----
         if not is_ws and path == "/api/health":
             return await self.app(scope, receive, send)
         if not is_ws and method == "POST" and _BRIDGE_RE.match(path):
             return await self.app(scope, receive, send)  # bridge_auth enforces its per-session token
 
         query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+        if not is_ws and method == "GET" and path == "/auth" and "code" in query:
+            if _consume_code(query["code"][0]):
+                return await _redirect_home(send, scope, with_cookie=True)
+            return await _login_page(send, "That sign-in link was already used or has expired.")
         if not is_ws and method == "GET" and path in ("/", "/auth") and "token" in query:
             if _token_ok(query["token"][0]):
                 return await _redirect_home(send, scope, with_cookie=True)
@@ -375,17 +468,23 @@ class AuthMiddleware:
         bearer_ok = _token_ok(_bearer(h))
         cookie_ok = (not bearer_ok) and _cookie_ok(_cookie(h))
         if bearer_ok:
-            return await self.app(scope, receive, send)
+            return await self.app(scope, receive, send)  # not a browser-ambient credential: no CSRF checks
         if cookie_ok:
-            if (is_ws or method not in _SAFE_METHODS) and origin is not None and not (
-                    _same_origin(origin, host_header) or _loopback_origin(origin)):
-                return await deny(403, "cross-origin request refused")
+            if is_ws or method not in _SAFE_METHODS:
+                if origin is not None and not _trusted_origin(origin, host_header):
+                    return await deny(403, "cross-origin request refused")
+                if not is_ws and not _csrf_header_ok(h):
+                    return await deny(403, "state-changing request needs the X-Sonata header "
+                                           "(or Content-Type: application/json)")
+            if not is_ws and method == "GET" and path == "/auth":
+                return await _redirect_home(send, scope, with_cookie=False)  # already signed in
             return await self.app(scope, receive, send)
         if not is_ws and method == "OPTIONS":
             return await self.app(scope, receive, send)  # CORS preflight: carries no credentials, runs nothing
         if is_ws:
             return await _ws_reject(receive, send)
         accept = h.get("accept") or ""
-        if method in ("GET", "HEAD") and "text/html" in accept and not path.startswith("/api/"):
+        if method in ("GET", "HEAD") and (path == "/auth" or ("text/html" in accept and not path.startswith("/api/"))):
             return await _login_page(send)
-        return await _json(send, 401, "authentication required (Authorization: Bearer <SONATA_TOKEN>)")
+        return await _json(send, 401, "authentication required (sign in via the URL printed at startup, "
+                                      "or send Authorization: Bearer <token>)")

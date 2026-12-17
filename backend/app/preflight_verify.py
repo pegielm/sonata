@@ -200,6 +200,8 @@ async def _verify_runtimes(pentest: dict, runtime_test, t: float) -> list[dict]:
         hit = _RT_CACHE.get(ckey)
         if hit and (t - hit[0]) < _CACHE_TTL:
             ok, detail, cls = hit[1], hit[2], hit[3]
+            # say so: a cached pass is not a fresh round-trip (the setup agent reports rows verbatim)
+            detail = f"{detail or 'round-trip OK'} (cached result from {int(t - hit[0])} s ago)"
         else:
             async with sem:
                 res = await runtime_test(rt, pid, model)
@@ -290,7 +292,10 @@ async def _verify_target(pentest: dict, target_ops) -> list[dict]:
     ops = target_ops or _tm
     pid = pentest.get("id")
     if not pid or not _tm.is_configured(pentest):
-        return []
+        # an explicit row, so nobody reads "the managed target is healthy" into a check that never ran
+        return [_check("verify.target", "info", "target-lifecycle", "No managed target",
+                       "No managed target is configured, so none was checked: the operator runs the target.",
+                       field="target_start_cmd")]
     start_cmd = (pentest.get("target_start_cmd") or "").strip()
 
     def row(level: str, title: str, detail: str) -> list[dict]:

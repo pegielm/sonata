@@ -26,6 +26,8 @@ export function exportUrl(pid: string, format: ExportFormat, filters: ExportFilt
   if (filters.includeUnvalidated === false) q.set("include_unvalidated", "false");
   if (filters.inline) q.set("inline", "true");
   if (filters.maskSecrets !== undefined) q.set("mask_secrets", filters.maskSecrets ? "true" : "false");
+  // An unmasked export needs an explicit confirmation server-side: unticking "mask secrets" is that choice.
+  if (filters.maskSecrets === false) q.set("confirm_unmasked", "true");
   return `/api/pentests/${encodeURIComponent(pid)}/export?${q}`;
 }
 

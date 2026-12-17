@@ -121,11 +121,14 @@ def format_board(base: str, channel: str | None = None) -> str:
                 intents.append(f"- [{src}] {title}")
             elif t.startswith("STUCK"):
                 stuck.append(one)
+    # Operator directives are the operator's own words and stay outside the frame; everything else was posted
+    # by agents that read target content, so it is framed as untrusted data (envelope.py).
+    head = []
+    if directives:
+        head.append("OPERATOR DIRECTIVES (highest priority):\n" + "\n".join(directives))
     parts = []
     if flags:
         parts.append("FLAGS (verify before trusting):\n" + "\n".join(flags))
-    if directives:
-        parts.append("OPERATOR DIRECTIVES (highest priority):\n" + "\n".join(directives))
     if deadends:
         parts.append("DEAD-ENDS — do NOT retry:\n" + "\n".join(deadends))
     if facts:
@@ -134,7 +137,10 @@ def format_board(base: str, channel: str | None = None) -> str:
         parts.append("IN PROGRESS — teammates already on these (pick something ELSE):\n" + "\n".join(intents))
     if stuck:
         parts.append("STUCK reports:\n" + "\n".join(stuck))
-    return "\n\n".join(parts) or "(board empty — no solving insights posted yet)"
+    if parts:
+        from .envelope import frame
+        head.append(frame("team-board", "\n\n".join(parts)))
+    return "\n\n".join(head) or "(board empty — no solving insights posted yet)"
 
 
 def alert_text(role_key: str, title: str) -> str:

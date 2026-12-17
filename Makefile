@@ -10,7 +10,8 @@ VENV_BIN := backend/.venv/$(if $(wildcard backend/.venv/Scripts),Scripts,bin)
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-prod dev start stop build test test-backend test-frontend typecheck \
-        docker-build docker-up docker-down sandbox-image worker-image clean
+        docker-build docker-up docker-down sandbox-image worker-image sample-target sample-target-down \
+        sample-target-status lab-up lab-down lab-status clean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-15s %s\n", $$1, $$2}'
@@ -58,6 +59,24 @@ sandbox-image: ## build the pentest sandbox image (tools only) -> sonata-sandbox
 
 worker-image: ## build the sandboxed-worker image (tools + agent CLIs) -> sonata-worker
 	docker build --target worker -t sonata-worker docker/sandbox
+
+sample-target: ## build + run the vulnerable demo app CONTAINED -> http://127.0.0.1:5000 (see sample-target/README.md)
+	bash ./sample-target/container.sh up
+
+sample-target-down: ## stop and remove the sample-target container
+	bash ./sample-target/container.sh down
+
+sample-target-status: ## state of the sample-target container + the URL/scope to use
+	bash ./sample-target/container.sh status
+
+lab-up: ## build + start the ADVANCED vulnerable lab (compose project sonata-lab, ports 5101/5102) - labs/advanced
+	bash ./labs/advanced/lab.sh up
+
+lab-down: ## stop and remove the advanced lab's containers and networks
+	bash ./labs/advanced/lab.sh down
+
+lab-status: ## advanced lab state + the target URLs / scope strings for host and Docker-sandbox runs
+	bash ./labs/advanced/lab.sh status
 
 clean: ## remove build output and caches (keeps the venv, node_modules and your data)
 	rm -rf frontend/dist backend/build backend/.pytest_cache

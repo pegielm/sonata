@@ -110,6 +110,7 @@ export function SetupSummary({
   )
     .filter(([, , v]) => v !== null && v !== undefined)
     .map(([label, field, v, unit = "", tokens]) => [label, field, `${tokens ? formatTokens(v) : v}${unit}`]);
+  if (pentest.noise_profile && pentest.noise_profile !== "off") limits.push(["Noise profile", "noise_profile", pentest.noise_profile]);
   const health = pentest.target_health_url || pentest.target_health_tcp;
 
   function group(key: SummaryGroup, title: string, fields: string[], body: ReactNode, editLabel = "Edit") {
@@ -259,7 +260,7 @@ export function SetupSummary({
         </div>
       ), "Options")}
 
-      {group("autonomy", "Autonomy", ["autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions", "http_write_policy", "watchdog", "auto_proceed", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget", "orchestrator_gates_helpers"], (
+      {group("autonomy", "Autonomy", ["autonomy", "standing_instructions", "auto_approve_risky", "auto_approve_out_of_scope", "auto_answer_questions", "http_write_policy", "allow_internet_research", "watchdog", "auto_proceed", "orchestrator_mode", "orchestrator_decision_timeout_s", "orchestrator_token_budget", "orchestrator_gates_helpers"], (
         <dl className="su-kvs">
           <Row label="Level" fields={["autonomy", "auto_proceed"]} highlighted={highlighted}>{AUTONOMY_LABEL[level] ?? level}</Row>
           {APPROVAL_KEYS.map((key) => {
@@ -280,6 +281,9 @@ export function SetupSummary({
           </Row>
           <Row label="HTTP writes" fields={["http_write_policy"]} highlighted={highlighted}>
             {pentest.http_write_policy === "always-ask" || pentest.http_write_policy === "ask" ? "Always ask" : "Allowed in scope"}
+          </Row>
+          <Row label="Internet research" fields={["allow_internet_research"]} highlighted={highlighted}>
+            {pentest.allow_internet_research === false ? "Off" : "On"}
           </Row>
           <Row label="Watchdog" fields={["watchdog"]} highlighted={highlighted}>
             {pentest.watchdog === true ? "On" : pentest.watchdog === false ? "Off" : "Default"}
@@ -305,7 +309,7 @@ export function SetupSummary({
         </dl>
       ))}
 
-      {group("limits", "Limits", ["max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget", "time_budget_min", "max_turns", "helper_max_active", "helper_max_total", "helper_max_steps", "helper_token_budget"], (
+      {group("limits", "Limits", ["max_agents", "max_spawn_depth", "max_concurrent", "spawn_delay_s", "token_budget", "agent_token_budget", "time_budget_min", "max_turns", "helper_max_active", "helper_max_total", "helper_max_steps", "helper_token_budget", "noise_profile"], (
         limits.length ? (
           <dl className="su-kvs">
             {limits.map(([label, field, value]) => (
@@ -317,14 +321,17 @@ export function SetupSummary({
         )
       ))}
 
-      {group("isolation", "Isolation", ["sandbox", "sandbox_image", "sandbox_network", "sandbox_strict", "sandbox_readonly_root"], (
+      {group("isolation", "Isolation", ["sandbox", "sandbox_image", "sandbox_network", "sandbox_strict", "sandbox_readonly_root", "sandbox_full_control"], (
         <dl className="su-kvs">
-          <Row label="Sandbox" fields={["sandbox"]} highlighted={highlighted}>{pentest.sandbox === "docker" ? "Docker" : "Off"}</Row>
+          <Row label="Sandbox" fields={["sandbox"]} highlighted={highlighted}>{pentest.sandbox === "docker" ? "Docker" : "Host"}</Row>
           {pentest.sandbox === "docker" && (
             <>
               <Row label="Image" fields={["sandbox_image"]} highlighted={highlighted} mono>{pentest.sandbox_image || DEFAULT_SANDBOX_IMAGE}</Row>
               <Row label="Network" fields={["sandbox_network"]} highlighted={highlighted} mono>{pentest.sandbox_network || "bridge"}</Row>
               <Row label="Strict" fields={["sandbox_strict"]} highlighted={highlighted}>{pentest.sandbox_strict ? "On" : "Off"}</Row>
+              <Row label="Full control" fields={["sandbox_full_control"]} highlighted={highlighted}>
+                {pentest.sandbox_full_control ? "On (agents run as root in the container)" : "Off"}
+              </Row>
             </>
           )}
         </dl>

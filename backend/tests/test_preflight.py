@@ -41,6 +41,16 @@ def test_targets_unparseable_and_duplicate():
     assert any(c["id"] == "targets.unparseable" and c["level"] == "warn" for c in out)
 
 
+def test_primary_target_also_listed_in_targets_is_not_a_duplicate():
+    # the UI keeps the primary target as targets[0] as well as target_address
+    out = preflight.check_targets({"mode": "pentest", "target_address": "http://127.0.0.1:5000",
+                                   "targets": ["http://127.0.0.1:5000"]})
+    assert not any(c["id"] == "targets.duplicate" for c in out)
+    out = preflight.check_targets({"mode": "pentest", "target_address": "http://127.0.0.1:5000",
+                                   "targets": ["http://127.0.0.1:5000", "127.0.0.1:5000"]})
+    assert any(c["id"] == "targets.duplicate" for c in out)  # a different spelling of it still is
+
+
 # ---------------- scope ----------------
 def test_scope_empty_on_unattended_run():
     bb = preflight.check_scope({"mode": "bugbounty", "autonomy": "autonomous", "target_address": "x.com"})
@@ -144,6 +154,24 @@ def test_isolation_docker_required_but_unavailable():
 def test_target_lifecycle_no_health_check():
     out = preflight.check_target_lifecycle({"target_start_cmd": "python app.py"})
     assert any(c["id"] == "target.no_health_check" and c["level"] == "warn" for c in out)
+
+
+def test_target_lifecycle_warns_when_the_managed_target_runs_on_the_host():
+    # A managed target runs as the operator; an RCE in it hands the agents the operator's shell.
+    out = preflight.check_target_lifecycle({"target_start_cmd": "python -m flask --app app run --port 5000",
+                                            "target_health_url": "http://127.0.0.1:5000/"})
+    c = next(c for c in out if c["id"] == "target.runs_on_host")
+    assert c["level"] == "warn" and "container" in c["detail"] and c["field"] == "target_start_cmd"
+
+
+def test_target_lifecycle_no_host_warning_for_a_containerized_start():
+    for cmd in ("docker run --rm -p 127.0.0.1:5000:5000 sonata-sample-target",
+                "docker compose -f sample-target/compose.yml up", "podman run -d app", "make sample-target",
+                "bash sample-target/container.sh up", "/usr/bin/docker container run x"):
+        out = preflight.check_target_lifecycle({"target_start_cmd": cmd, "target_health_tcp": "127.0.0.1:5000"})
+        assert not any(c["id"] == "target.runs_on_host" for c in out), cmd
+    assert not preflight.looks_containerized("python app.py --name docker")
+    assert preflight.check_target_lifecycle({}) == []
 
 
 def test_access_bound_beyond_loopback():
@@ -289,3 +317,60 @@ def test_launch_guard_refuses_draft_and_first_stage_errors(client, tmp_path, mon
     assert r2.status_code == 409
     r3 = client.post("/api/agents/claude?force=true", json={"pentest_id": pid2, "role": "recon-explorer"})
     assert r3.status_code == 200
+
+
+# ---------------- runtimes inside the Docker sandbox ----------------
+def _sbx_pentest(tmp_path, **over):
+    return {"id": "sbx-preflight", "mode": "pentest", "working_dir": str(tmp_path), "sandbox": "docker",
+            "sandbox_image": "sonata-worker", "agents": [{"role": "code-analysis", "runtime": "claude"}], **over}
+
+
+def _token_auth():
+    from app import claude_auth
+    return claude_auth.SandboxAuth("token", source="settings", token="test-not-a-real-token")
+
+
+def test_runtimes_sandboxed_cli_does_not_need_the_host_cli(tmp_path):
+    # --sandbox docker: the claude CLI runs inside the worker image, so a host without it is NOT an error.
+    out = preflight.check_runtimes(_sbx_pentest(tmp_path), which=lambda c: None, login=lambda rt: "no-cli",
+                                   providers=[], claude_auth=_token_auth())
+    assert not any(c["level"] == "error" for c in out), out
+    assert any(c["id"] == "runtimes.cli_in_sandbox:claude" and c["level"] == "info" for c in out)
+
+
+def test_runtimes_sandboxed_cli_on_the_stock_image_blocks(tmp_path, monkeypatch):
+    # The stock Kali image has no agent CLI: every containerized worker would exit 127 at once.
+    monkeypatch.delenv("SONATA_SANDBOX_IMAGE", raising=False)
+    out = preflight.check_runtimes(_sbx_pentest(tmp_path, sandbox_image=None), which=lambda c: None,
+                                   login=lambda rt: "no-cli", providers=[], claude_auth=_token_auth())
+    bad = [c for c in out if c["level"] == "error"]
+    assert [c["id"] for c in bad] == ["runtimes.cli_image:claude"], out
+    assert "sonata-worker" in bad[0]["detail"]
+
+
+def test_runtimes_sandboxed_cli_on_a_custom_default_image_warns(tmp_path, monkeypatch):
+    # $SONATA_SANDBOX_IMAGE may point at an image that ships the CLI: warn, do not block.
+    monkeypatch.setenv("SONATA_SANDBOX_IMAGE", "my-registry/custom-worker")
+    out = preflight.check_runtimes(_sbx_pentest(tmp_path, sandbox_image=None), which=lambda c: None,
+                                   login=lambda rt: "no-cli", providers=[], claude_auth=_token_auth())
+    assert any(c["id"] == "runtimes.cli_image:claude" and c["level"] == "warn" for c in out)
+    assert not any(c["level"] == "error" for c in out)
+
+
+def test_cli_not_found_hint():
+    from app import live_agents, sandbox
+    assert live_agents._cli_not_found_hint(RuntimeError("Command failed with exit code 1")) == ""
+    sandbox.set_sandboxed_session("hint-test-sid", True)
+    try:
+        h = live_agents._cli_not_found_hint(RuntimeError("Command failed with exit code 127"), "hint-test-sid")
+        assert "sandbox container" in h and "sonata-worker" in h
+    finally:
+        sandbox.set_sandboxed_session("hint-test-sid", False)
+    assert "installed" in live_agents._cli_not_found_hint(RuntimeError("exit code: 127"), "other")
+
+
+def test_runtimes_host_fallback_still_requires_the_host_cli(tmp_path):
+    # sandbox_network=none: the worker cannot be containerized, so it falls back to the host — its CLI IS needed.
+    out = preflight.check_runtimes(_sbx_pentest(tmp_path, sandbox_network="none"), which=lambda c: None,
+                                   login=lambda rt: "no-cli", providers=[])
+    assert any(c["id"] == "runtimes.cli_missing:claude" and c["level"] == "error" for c in out)

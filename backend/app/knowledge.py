@@ -38,6 +38,39 @@ from . import fingerprint as _fp
 # Stage directories (also the names we must exclude from the "source" listing in the prompt).
 SECTION_DIRS = ("overview", "attack-surface", "findings", "validation", "final")
 FINDINGS_DIR = "findings"
+_SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+# A re-report under the same title: these keep their stored value when the new report leaves them empty …
+_REREPORT_KEEP = ("location", "cvss", "cwe", "impact", "reproduction", "poc_path", "mitigation", "evidence_id",
+                  "provenance", "gate_reason", "root_cause_key", "sink", "threat_actor", "boundary", "target",
+                  "needs_info_reason", "next_step")
+# … and these (set only by the validation / review / merge paths) are carried over unchanged.
+_REREPORT_CARRY = ("validations", "citation", "held_by", "aliases", "merged_reports")
+
+# A model occasionally leaks its tool-call markup into ONE argument, swallowing the arguments after it, e.g.
+#   impact = 'Unauthenticated read ...</impact>\n<parameter name="mitigation">Resolve the path ...'
+# (seen in a real run: the finding lost its mitigation and CVSS). Split such a value back into its fields.
+_PARAM_LEAK_RE = re.compile(r'</[A-Za-z_][\w-]*>\s*<parameter name="([A-Za-z_][\w-]*)">')
+_PARAM_TAIL_RE = re.compile(r'\s*</(?:parameter|[A-Za-z_][\w-]*)>\s*$')
+
+
+def repair_leaked_params(d: dict) -> dict:
+    """Undo leaked `</field>\n<parameter name="other">` markup inside string arguments: the text before the
+    first marker stays in its field; each following part goes to the field it names, when that field is empty."""
+    if not isinstance(d, dict) or not any(isinstance(v, str) and '<parameter name="' in v for v in d.values()):
+        return d
+    out = dict(d)
+    for k, v in list(d.items()):
+        if not isinstance(v, str) or '<parameter name="' not in v:
+            continue
+        parts = _PARAM_LEAK_RE.split(v)
+        if len(parts) < 3:
+            continue
+        out[k] = parts[0].strip()
+        for name, val in zip(parts[1::2], parts[2::2]):
+            val = _PARAM_TAIL_RE.sub("", val).strip()
+            if name and name != k and not str(out.get(name) or "").strip():
+                out[name] = val
+    return out
 
 # Where a data `kind` is filed: (section, subfolder). An empty subfolder = the section root (the
 # headline docs); detail kinds nest into subfolders so the overview folder reads like a small report:
@@ -67,9 +100,41 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _write_file(path: Path, text: str) -> None:
+    """Create `path`'s directory and write `text`. In a full-control Docker sandbox root inside the container may
+    have created that directory / file in the bind-mounted workspace first: on EACCES the workspace is handed
+    back to the user running sonata and the write is retried once (sandbox.retry_writable)."""
+    from . import sandbox  # lazy (sandbox imports nothing from here)
+
+    def _go() -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    sandbox.retry_writable(path, _go)
+
+
 def _slug(s: str, cap: int = 60) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
     return (s[:cap].rstrip("-")) or "item"
+
+
+# A knowledge-store id (`finding-<slug>`, `<kind>-<slug>`, evidence ids …): letters, digits, `_` and `-`
+# only — never a path separator or `..`. Ids come from agents and the API, so every lookup that turns an id
+# into a file path checks this first (and `_inside` after resolving).
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,160}$")
+_KIND_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+
+def safe_id(item_id: str | None) -> bool:
+    return bool(_ID_RE.match(item_id or ""))
+
+
+def _inside(p: Path, root: Path) -> bool:
+    try:
+        rp, rr = p.resolve(), root.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return rp == rr or rr in rp.parents
 
 
 def kind_path(kind: str) -> tuple[str, str]:
@@ -175,7 +240,9 @@ class FileStore:
         source_role: str | None = None,
         source_session_id: str | None = None,
     ) -> dict:
-        kind = (kind or "note").lower()
+        kind = (kind or "note").strip().lower()
+        if not _KIND_RE.match(kind):
+            kind = "note"  # never a path fragment: the kind becomes part of the file name
         section, subfolder = kind_path(kind)
         item_id = f"{kind}-{_slug(title)}"
         now = _now()
@@ -197,18 +264,41 @@ class FileStore:
             "updated_at": now,
         }
         d = Path(base) / section / subfolder if subfolder else Path(base) / section
-        d.mkdir(parents=True, exist_ok=True)
         p = d / f"{item_id}.md"
-        p.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(p, _dump(meta, body))
         _invalidate(p)
         return self._shape_data(meta, body, section, base, p)
 
     def write_finding(self, base: str, finding: dict) -> dict:
+        """Record a finding. Three cases:
+
+        * a NEW vulnerability → a new `finding-<slug(title)>.md`;
+        * a RE-REPORT under the same title (same id) → updated in place: fields the new report leaves empty keep
+          their value, and the validation state (status, evidence, provenance, the validation trail) survives —
+          a re-report used to reset a validated finding to 'open' and drop its evidence;
+        * the SAME vulnerability under another title (same bug class at the same endpoint / overlapping
+          file:line range, `fingerprint.merge_target`) → MERGED into the existing finding: the report is
+          appended to its body, its title becomes an alias, the higher severity wins, the status is kept. The
+          returned row is the existing finding's, with `merged_into` set (the agent is told; no second
+          finding, so no second validator). Distinct classes on one endpoint (SQLi vs missing auth) never merge.
+        """
+        finding = repair_leaked_params(finding)
         title = (finding.get("title") or "untitled finding").strip()
         item_id = f"finding-{_slug(title)}"
         now = _now()
         d = Path(base) / FINDINGS_DIR
         existing = self._find(base, item_id)
+        if existing is None and not finding.get("_no_merge"):
+            try:
+                cand = {**finding, "id": item_id, "title": title}
+                target, why = _fp.merge_target(cand, self.list_findings(base))
+            except Exception:  # noqa: BLE001 — a merge-analysis failure must never lose the finding
+                target, why = "", ""
+            if target:
+                merged = self._merge_finding(base, target, finding, title, why)
+                if merged is not None:
+                    return merged
+        existing = copy.deepcopy(existing) if existing else None
         created = existing.get("created_at", now) if existing else now
         meta = {
             "id": item_id,
@@ -248,10 +338,24 @@ class FileStore:
                 v = existing.get(k)
             if v not in (None, "", []):
                 meta[k] = v
+        if existing:
+            # RE-REPORT of the same finding: what the new report leaves empty keeps its value, and the validation
+            # state is the validators' (an explicit status in the report still wins).
+            for k in _REREPORT_KEEP:
+                if meta.get(k) in (None, "") and existing.get(k) not in (None, ""):
+                    meta[k] = existing[k]
+            if not str(finding.get("status") or "").strip():
+                meta["status"] = str(existing.get("status") or "open").strip().lower()
+            for k in _REREPORT_CARRY:
+                if k not in meta and existing.get(k) not in (None, "", []):
+                    meta[k] = existing[k]
         # Deterministic fingerprint + NON-BLOCKING duplicate link: a collision with another existing
         # finding is recorded as `duplicate_of` (surfaced to the agent/UI), never rejected.
         meta["fingerprint"] = _fp.fingerprint(meta["cwe"], meta["root_cause_key"], meta["location"], meta["sink"])
         body = (finding.get("detail") or "").strip()
+        if existing and not body:
+            loaded = _load(d / f"{item_id}.md")
+            body = loaded[1] if loaded else ""
         dup = str(finding.get("duplicate_of") or "").strip()
         # One analysis pass gives both the duplicate link AND the `similar` set (same bug class + file/endpoint)
         # so the UI can offer "related findings" without re-scanning. An explicit duplicate_of still wins.
@@ -262,11 +366,49 @@ class FileStore:
         except Exception:
             meta["similar"] = []
         meta["duplicate_of"] = "" if dup == item_id else dup
-        d.mkdir(parents=True, exist_ok=True)
         p = d / f"{item_id}.md"
-        p.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(p, _dump(meta, body))
         _invalidate(p)
         return self._shape_finding(meta, body, base, p)
+
+    def _merge_finding(self, base: str, target_id: str, finding: dict, title: str, why: str) -> dict | None:
+        """Fold a report of the SAME vulnerability into the existing finding `target_id` (see write_finding)."""
+        path = self._resolve_finding_path(base, target_id)
+        loaded = _load(path) if path is not None else None
+        if not loaded:
+            return None
+        meta, body = copy.deepcopy(loaded[0]), loaded[1]
+        now = _now()
+        new_sev = (finding.get("severity") or "").strip().lower()
+        if _SEV_RANK.get(new_sev, -1) > _SEV_RANK.get(str(meta.get("severity") or "").lower(), -1):
+            meta["severity"] = new_sev  # keep the HIGHEST severity reported for the vulnerability
+        for k in ("location", "cvss", "cwe", "impact", "reproduction", "mitigation", "poc_path", "sink",
+                  "root_cause_key", "threat_actor", "boundary", "target"):
+            v = str(finding.get(k) or "").strip()
+            if v and not str(meta.get(k) or "").strip():
+                meta[k] = v  # fill what the original left empty; never overwrite it
+        aliases = meta.get("aliases") if isinstance(meta.get("aliases"), list) else []
+        if title != meta.get("title") and title not in aliases:
+            aliases.append(title)
+        meta["aliases"] = aliases
+        reports = meta.get("merged_reports") if isinstance(meta.get("merged_reports"), list) else []
+        reports.append({"title": title, "severity": new_sev, "by": finding.get("source_session_id") or "",
+                        "role": finding.get("source_role") or "", "at": now, "reason": why})
+        meta["merged_reports"] = reports[-20:]
+        detail = (finding.get("detail") or "").strip()
+        if detail and detail not in body:
+            who = " / ".join(x for x in (str(finding.get("source_role") or ""),
+                                          str(finding.get("source_session_id") or "")) if x)
+            body = (body.rstrip() + f"\n\n---\n**Merged report** — \"{title}\""
+                    + (f" ({who})" if who else "") + f", {now}:\n\n" + detail[:4000]).strip()
+        meta["fingerprint"] = _fp.fingerprint(meta.get("cwe"), meta.get("root_cause_key"), meta.get("location"),
+                                              meta.get("sink"))
+        meta["updated_at"] = now
+        _write_file(path, _dump(meta, body))
+        _invalidate(path)
+        row = self._shape_finding(meta, body, base, path)
+        row.update(merged_into=meta.get("id"), merged_title=title, merge_reason=why)
+        return row
 
     # ---- updates / deletes (locate the file by id) ---------------------
     def update_data(self, base: str, eid: str, patch: dict) -> dict | None:
@@ -293,9 +435,8 @@ class FileStore:
             _invalidate(path)
             sec, sub = kind_path(meta["kind"])
             nd = Path(base) / sec / sub if sub else Path(base) / sec
-            nd.mkdir(parents=True, exist_ok=True)
             path = nd / f"{new_id}.md"
-        path.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(path, _dump(meta, body))
         _invalidate(path)
         return self._shape_data(meta, body, section_for_kind(meta.get("kind", "note")), base, path)
 
@@ -306,8 +447,10 @@ class FileStore:
         fid = (fid or "").strip()
         d = Path(base) / FINDINGS_DIR
         for cand in (fid, f"finding-{_slug(fid)}" if not fid.startswith("finding-") else fid):
+            if not safe_id(cand):
+                continue  # a raw id with `/`, `\`, `..` … is never turned into a path
             p = d / f"{cand}.md"
-            if p.exists():
+            if p.exists() and _inside(p, d):
                 return p
         target = _slug(fid).replace("finding-", "")
         if d.exists():
@@ -315,9 +458,15 @@ class FileStore:
                 loaded = _load(p)
                 if loaded and (_slug(loaded[0].get("title", "")) == target or p.stem.replace("finding-", "") == target):
                     return p
+            for p in d.glob("*.md"):  # a title the finding was MERGED under (an alias) still resolves to it
+                loaded = _load(p)
+                aliases = loaded[0].get("aliases") if loaded else None
+                if isinstance(aliases, list) and any(_slug(str(a)) == target for a in aliases):
+                    return p
         return None
 
     def update_finding(self, base: str, fid: str, patch: dict) -> dict | None:
+        patch = repair_leaked_params(patch)
         path = self._resolve_finding_path(base, fid)
         if path is None or not path.exists():
             return None
@@ -362,7 +511,7 @@ class FileStore:
             meta["fingerprint"] = _fp.fingerprint(meta.get("cwe"), meta.get("root_cause_key"),
                                                   meta.get("location"), meta.get("sink"))
         meta["updated_at"] = _now()
-        path.write_text(_dump(meta, body), encoding="utf-8")
+        _write_file(path, _dump(meta, body))
         _invalidate(path)
         return self._shape_finding(meta, body, base, path)
 
@@ -370,6 +519,8 @@ class FileStore:
         hit = self._locate(base, item_id)
         if hit is None:
             # findings live in their own dir
+            if not safe_id(item_id):
+                return False
             fp = Path(base) / FINDINGS_DIR / f"{item_id}.md"
             if fp.exists():
                 fp.unlink()
@@ -437,6 +588,9 @@ class FileStore:
                 continue
             s = _slug(t)
             hit = next((it["id"] for it in items if _slug(it["title"]) == s), None)
+            if hit is None:  # a title the finding was merged under (an alias) or its alias id
+                hit = next((it["id"] for it in items for a in (it.get("aliases") or [])
+                            if s == _slug(str(a)) or t == f"finding-{_slug(str(a))}"), None)
             if hit is None:
                 hit = next((it["id"] for it in items if s and s in _slug(it["title"])), None)
             if hit:
@@ -596,6 +750,8 @@ class FileStore:
 
     def _locate(self, base: str, item_id: str) -> tuple[Path, tuple[dict, str]] | None:
         # files may live in a kind subfolder, so search recursively within the data sections.
+        if not safe_id(item_id):
+            return None
         for section in _DATA_SECTIONS:
             for p in (Path(base) / section).rglob(f"{item_id}.md"):
                 loaded = _load(p)
@@ -607,6 +763,8 @@ class FileStore:
         hit = self._locate(base, item_id)
         if hit:
             return hit[1][0]
+        if not safe_id(item_id):
+            return None
         fp = Path(base) / FINDINGS_DIR / f"{item_id}.md"
         if fp.exists():
             loaded = _load(fp)
@@ -642,12 +800,14 @@ class FileStore:
         `path` (workspace-relative, e.g. outputs/overview/components/x.md) and `abs_path`."""
         if path is None:
             return {"path": None, "abs_path": None}
+        workspace = Path(base).parent  # base is <workspace>/outputs
         try:
-            workspace = Path(base).parent  # base is <workspace>/outputs
             rel = str(Path(path).resolve().relative_to(workspace.resolve())).replace("\\", "/")
         except Exception:
             rel = str(path)
-        return {"path": rel, "abs_path": str(Path(path).resolve())}
+        abs_p = Path(path).resolve()
+        # a store file that resolves outside the workspace (a planted symlink) is never linked for opening
+        return {"path": rel, "abs_path": str(abs_p) if _inside(abs_p, workspace) else None}
 
     def _shape_data(self, meta: dict, body: str, section: str, base: str = "", path: Path | None = None) -> dict:
         return {
@@ -669,14 +829,18 @@ class FileStore:
 
     def _poc_abs(self, base: str, poc: str) -> str | None:
         """Resolve a finding's PoC path (workspace-relative, e.g. outputs/validation/x.py) to an absolute
-        path the UI can open. None if no PoC."""
+        path the UI can open (a vscode:// link). None if no PoC — or if the agent-supplied path resolves
+        OUTSIDE the workspace: the UI never links to arbitrary host files."""
         poc = (poc or "").strip()
         if not poc:
             return None
+        workspace = Path(base).parent  # base is <workspace>/outputs
         p = Path(poc)
-        if p.is_absolute():
-            return str(p)
-        return str((Path(base).parent / poc).resolve())  # base is <workspace>/outputs
+        try:
+            rp = (p if p.is_absolute() else workspace / p).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return str(rp) if _inside(rp, workspace) else None
 
     def _shape_finding(self, meta: dict, body: str, base: str = "", path: Path | None = None) -> dict:
         return {
@@ -708,6 +872,9 @@ class FileStore:
             "similar": meta.get("similar") if isinstance(meta.get("similar"), list) else [],
             "validations": meta.get("validations") if isinstance(meta.get("validations"), list) else [],
             "held_by": meta.get("held_by") or "",     # session currently working this finding (if any)
+            # other titles the SAME vulnerability was reported under (merged at report time) + those reports.
+            "aliases": meta.get("aliases") if isinstance(meta.get("aliases"), list) else [],
+            "merged_reports": meta.get("merged_reports") if isinstance(meta.get("merged_reports"), list) else [],
             "target": meta.get("target") or "",       # the in-scope target this finding is on
             "needs_info_reason": meta.get("needs_info_reason") or "",
             "next_step": meta.get("next_step") or "",

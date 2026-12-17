@@ -92,11 +92,21 @@ def _load(base: str) -> list[dict]:
 
 
 def _save(base: str, rows: list[dict]) -> None:
-    p = _path(base)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(p)
+    _write_json(_path(base), rows)
+
+
+def _write_json(p: Path, data: object) -> None:
+    """Atomic JSON write (tmp + replace). Full-control sandbox: a root-owned outputs dir is handed back to the
+    host user and the write retried once (sandbox.retry_writable)."""
+    from . import sandbox  # lazy
+
+    def _go() -> None:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+
+    sandbox.retry_writable(p, _go)
 
 
 # Kinds whose VALUE is the identity: the same flag / secret is ONE piece of loot no matter how each agent
@@ -235,7 +245,32 @@ def list_loot(base: str, kind: str | None = None, *, reveal: bool = False) -> li
         k = _norm_kind(kind)
         rows = [r for r in rows if r.get("kind") == k]
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
-    return [_shape(r, reveal=reveal) for r in rows]
+    if reveal:
+        return [_shape(r, reveal=True) for r in rows]
+    mask = _text_masker(_load(base))
+    return [_mask_fields(_shape(r, reveal=False), r, mask) for r in rows]
+
+
+# Free-text fields of a loot row that may QUOTE a secret ("config.py: password=…", username "alice:pw").
+_TEXT_FIELDS = ("title", "where_found", "works_on", "notes", "username")
+
+
+def _text_masker(rows: list[dict]):
+    from . import export as _x  # lazy: export imports this module
+
+    return _x.text_masker(rows)
+
+
+def _mask_fields(shaped: dict, raw: dict, mask) -> dict:
+    """A redacted row must not leak its own (or another row's) value through its free-text fields."""
+    v = str(raw.get("value") or "")
+    for k in _TEXT_FIELDS:
+        t = shaped.get(k)
+        if isinstance(t, str) and t:
+            if len(v) >= 4:
+                t = t.replace(v, "[value masked]")
+            shaped[k] = mask(t)
+    return shaped
 
 
 def get(base: str, loot_id: str, *, reveal: bool = False) -> dict | None:
@@ -320,11 +355,7 @@ def note_read(base: str, session_id: str | None, rows: list[dict]) -> None:
             if r.get("id"):
                 seen[r["id"]] = r.get("updated_at") or r.get("created_at") or ""
         reads[session_id] = {"at": _now(), "seen": seen}
-        p = _reads_path(base)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(reads, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
+        _write_json(_reads_path(base), reads)
 
 
 def is_new_for(row: dict, read: dict | None) -> bool:

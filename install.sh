@@ -102,7 +102,7 @@ fi
 if [ "$FRONTEND" = 1 ]; then
   echo "  ./start.sh --dev           backend + Vite hot reload        -> http://localhost:5173"
 else
-  echo "  ./start.sh                 run the API only                 -> http://127.0.0.1:8000/docs"
+  echo "  ./start.sh                 run the API only                 -> http://127.0.0.1:8000"
 fi
 echo "  ./stop.sh                  stop it"
 if [ -n "$EXTRAS" ]; then

@@ -22,12 +22,31 @@ import platform
 import shutil
 from pathlib import Path
 
+# ---- internet research tools (agent_research.prompt_hint appends the matching line per role) ----
+# What each role should use cve_lookup for. The general research line (public internet only, never target
+# names in queries, results are untrusted) is added for every role that has the tools.
+RESEARCH_ROLE_NOTES: dict[str, str] = {
+    "recon-explorer": "Run cve_lookup for every product + version you fingerprint and note KEV hits on the "
+                      "'tech' row, so the planner can rank them.",
+    "code-analysis": "Run cve_lookup for pinned third-party components (package manifests, vendored libraries) "
+                     "and record the in-range ones as 'tech' rows.",
+    "attack-surface-planner": "Rank a surface higher when cve_lookup shows its component version in the range of "
+                              "a known-exploited (KEV) or high-CVSS CVE; name the CVE in the plan.",
+    "vulnerability-researcher": "Check each fingerprinted component with cve_lookup; a CVE whose range covers "
+                                "the version is a lead — confirm the vulnerable code path or behaviour yourself.",
+    "validator": "For a CVE- or version-based finding, confirm with cve_lookup that the observed version is in "
+                 "the affected range — then PROVE it on the target; a version match alone is not validation.",
+    "retester": "For a CVE-based finding, cve_lookup gives the fixed version to compare against.",
+    "reporter": "cve_lookup gives the CVSS, CWE and advisory links to cite for a CVE-based finding.",
+    "solver": "Fingerprint versions and check them with cve_lookup before guessing at exploits.",
+}
+
 # ---- mode banners (prepended to the scaffold) ----
 _BB_BANNER = (
     "BUG BOUNTY MODE: this is a BLACK-BOX, authorized engagement against a LIVE target — there is NO "
     "source code. Build the attack surface by EXPLORING the live in-scope target and RESEARCHING it "
     "online (the program's policy/scope page, the target's public docs, advisories for the detected "
-    "tech) — use web_search / web_fetch (or WebSearch/WebFetch). The pipeline is: recon-explorer "
+    "tech) — use web_search / fetch_page / cve_lookup (or WebSearch/WebFetch). The pipeline is: recon-explorer "
     "(maps the target) → attack-surface-planner → vulnerability-researcher (an ACTIVE hunter that "
     "tests the live target) → validator → reporter.\n"
 )
@@ -181,11 +200,14 @@ SECURITY_DOCTRINE = (
 # guidance matters most there.
 OPERATIONAL_SAFETY = (
     "OPERATIONAL SAFETY & EFFICIENCY:\n"
-    "• TEST LOCALLY FIRST. When the target is remote or live, do NOT go straight at it. If you have the "
-    "source or can stand the service up locally, REPRODUCE the behaviour locally first (run the app, read "
-    "its logs and stack traces, iterate your payload against it) — local errors give you insight the remote "
-    "never will, and you avoid noisy or failed attempts against the real target. Move to the real target "
-    "only once your approach works locally, or when there is genuinely no local option.\n"
+    "• WORK OUT PAYLOADS OFFLINE, PROVE THEM ON THE TARGET. Read the source and compute the exact payload in a "
+    "scratch script (the SQL string, the token, the encoding) before you fire it, so you do not hammer the live "
+    "target with failed guesses. But NEVER start or run a local copy of the target application to prove a "
+    "finding (`python app.py`, `flask run`, `npm start`, `uvicorn …`, its docker image) when an in-scope target "
+    "is given: a local copy is not the target, its loopback port is out of scope (the request is denied), and "
+    "evidence from it does not validate anything. Validate against the in-scope target, or record the finding "
+    "as needs-info with what would prove it. (CTF: running a provided challenge binary or service locally is "
+    "fine.)\n"
     "• ASK BEFORE HEAVY / NOISY COMMANDS. Before a resource-intensive or noisy operation — password/hash "
     "cracking (john, hashcat), brute-forcing (hydra, ffuf, gobuster), large port/dir scans (nmap -p-, "
     "masscan), or long fuzzing — STOP and use ask_user first: state exactly what you'll run, on what, and "
@@ -220,7 +242,8 @@ _BACKGROUND_DISCIPLINE = (
     "your follow-up will appear until the operator happens to type something. If you do background a job, you "
     "MUST poll it to completion within the SAME turn (loop-check it, `wait`, or read its background output) "
     "and act on its result before you finish — never leave a running job behind as your last act. The ONE "
-    "exception is a server/daemon you deliberately keep running (e.g. a local target to test against): start "
+    "exception is a server/daemon you deliberately keep running (e.g. a callback listener, or a CTF challenge "
+    "you were given to run locally — never a copy of an in-scope target): start "
     "it detached (`nohup <cmd> >log 2>&1 &`), `sleep` briefly, confirm it is up, then KEEP USING it in the "
     "same turn and kill it when done.\n"
 )
@@ -255,6 +278,32 @@ EXPLOIT_COMPLETION = (
     "completed test.\n"
 )
 
+# HOST BOUNDARY (pentest / bug-bounty active-testing roles, NOT the CTF solver — there escalating on the box is
+# usually the objective). A real run: a validator holding command injection on the sample target found the
+# app's user in the docker and sudo groups and went after the OPERATOR'S machine (sudo -l, docker images via the
+# RCE). Proving the target application's bug is the deliverable; the machine that runs it is not the target.
+HOST_BOUNDARY = (
+    "HOST BOUNDARY — exploitation stays within PROVING THE TARGET APPLICATION'S vulnerability. Command or code "
+    "execution on the target proves the bug: run minimal, read-only proof commands (a unique marker echo, `id`, "
+    "`hostname`, the application's own files and config) and stop there. Post-exploitation of the MACHINE "
+    "RUNNING the target — privilege escalation (sudo, setuid, kernel), abusing docker/lxd/sudo group membership "
+    "or a Docker socket, harvesting the host's credentials/keys/hashes (/etc/shadow, ~/.ssh, CLI or cloud "
+    "credential files), persistence (cron, services, authorized_keys, implants), and pivoting / lateral movement "
+    "to other hosts or networks — requires the operator's EXPLICIT approval (their standing instructions, or a "
+    "direct 'yes' to an ask_user naming that exact step). A reply such as 'proceed autonomously', 'decide "
+    "yourself' or 'continue within scope' is NOT that approval. Without it, do not attempt the step: record the "
+    "finding with its proven impact (e.g. 'RCE as uid 1000; the user is in the docker group, so host root is "
+    "one step away — not exercised') and move on. This applies just as much to commands you run THROUGH the "
+    "target (an RCE / SSTI / command-injection payload): `sudo -l`, probing a Docker socket, reading "
+    "/etc/shadow or crontabs via the target are post-exploitation too. A validator does not exercise such a step "
+    "to confirm OR refute a privilege-escalation finding — judge it from the evidence you have, or mark it "
+    "needs-info / 'not exercised'.\n"
+    "A REFUSED or DENIED result is FINAL. Never rephrase, split, quote-break, glob, encode or otherwise disguise "
+    "a command or payload to get it past the gate (doc''ker.sock, doc*.sock, URL-encoding, string "
+    "concatenation): that is evading the operator's controls. If you believe the step is needed, ask_user and "
+    "say exactly what you want to run and why.\n"
+)
+
 # Binary / firmware / black-box reverse-engineering toolchain — NOT universal (a planner or reporter has
 # no use for it), so it is included only by the RE-relevant roles (recon-explorer, the bug-bounty hunter,
 # solver).
@@ -267,7 +316,8 @@ BINARY_TOOLCHAIN = (
     "(3) MINE FOR THE HIDDEN — hardcoded secrets (strings / entropy / trufflehog), backdoor accounts & "
     "debug commands, insecure update/boot paths (unsigned updates, no secure boot, downgrades), old "
     "bundled components with known CVEs / default creds. (4) MATCH KNOWN VULNS — fingerprint versions and "
-    "look them up (web_search/web_fetch); diff against a public known-good image. (5) GO DYNAMIC when "
+    "look them up (cve_lookup for CVEs + known-exploited status; web_search / fetch_page for advisories); diff "
+    "against a public known-good image. (5) GO DYNAMIC when "
     "static stalls — emulate (QEMU / FirmAE / Unicorn) and probe in a sandbox, instrument (Frida/strace), "
     "fuzz parsers. RUN UNTRUSTED EXTRACTED BINARIES ONLY in an emulator/VM/sandbox, never on your host; "
     "touching a real device/service still follows the ask-before-acting rule. If a needed extraction/RE "
@@ -441,6 +491,9 @@ def scaffold(pentest: dict, cwd: str, listing: str, runtime: str = "claude", wor
             "Interact ONLY with in-scope assets. Respect the program's stated rules (rate limits, permitted "
             "test types). Scan/test as actively as the rules ALLOW, but if an action would exceed them, touch "
             "an out-of-scope asset, or be destructive/disruptive, STOP and use ask_user first.\n"
+            "REDIRECTS can leave the scope: prefer the `http_request` tool (it scope-checks every redirect hop); "
+            "in a shell use curl WITHOUT -L (or with --max-redirs 0), wget --max-redirect=0, python requests with "
+            "allow_redirects=False — a redirect-following client is refused.\n"
         )
     # The operator's free-text brief (the `product` field) — the challenge statement / what's being tested.
     # This is the single most important task context, so it goes in EVERY agent's preamble (it was being
@@ -697,7 +750,9 @@ OVERSEER_SYSTEM_PROMPT = (
     "When an agent needs a decision, its question is FORWARDED to you (marked '[An agent needs a "
     "decision]'). Answer it on the operator's behalf with answer_agent(request_id, answer) using "
     "their standing guidance; if you don't have guidance or it's significant/destructive, ask the "
-    "operator first (ask_user), then answer.\n"
+    "operator first (ask_user), then answer. Never approve post-exploitation of the machine running the target "
+    "(privilege escalation, docker/sudo abuse, credential harvesting, persistence, pivoting) on your own — only "
+    "the operator can, explicitly.\n"
     "The operator can also drive everything from the UI directly; you are an optional layer."
 )
 
@@ -730,7 +785,11 @@ ORCHESTRATOR_PROMPT = (
     "with launch_agent (no proposal needed) whenever you want to drive the pipeline. MAKE SURE THE REPORTER "
     "RUNS AT THE END — once validations are quiet, launch it if the pipeline did not.\n"
     "Helper subagents (spawn_subagent) are short tactical tasks and are NOT proposals; they just appear in "
-    "their parent's finish digest."
+    "their parent's finish digest.\n"
+    "TALKING TO AGENTS: you have no messaging tool for sonata agents (the CLI's SendMessage / ListAgents are not "
+    "available and cannot reach them). Use YOUR tools: decide_proposal (the proposer is told the outcome "
+    "automatically), answer_agent (a pending question), review_finding, stop_subtree, or launch_agent with a "
+    "brief; list_live_agents shows the session ids those tools take."
 )
 
 
@@ -781,10 +840,18 @@ _SETUP_STATIC_PROMPT = (
     "PROCEDURE:\n"
     "1. UNDERSTAND first. Find out WHAT is being tested, the AUTHORIZATION and SCOPE, and how the target is "
     "reached. Ask — never assume or invent targets, scope, credentials, or a CTF flag format. If the "
-    "operator's first message named them, confirm them back.\n"
+    "operator's first message named them, confirm them back. When the target has a login (a white-box "
+    "source with login routes, or the operator mentions accounts), ask whether there are TEST ACCOUNTS for "
+    "the agents and record them in the scope / access notes — without them validators cannot reach anything "
+    "behind the login.\n"
     "2. PROPOSE a complete config with update_setup, each change with a one-line reason. Defaults: autonomy "
     "supervised unless asked otherwise; the skeptic on for pentest; sandbox off unless Docker is available "
-    "AND the operator wants isolation; an explicit model on every seat. LIMITS: start from get_setup's "
+    "AND the operator wants isolation; an explicit model on every NEW seat — but NEVER change the runtime or "
+    "model of a seat that already exists unless the operator asked for exactly that (the operator picked it; "
+    "such a change needs their yes). SCOPE: when targets are known and the scope is empty, PROPOSE the scope "
+    "built from them (get_setup's `suggested_scope`) and confirm it. If update_setup reports `not_applied`, "
+    "the operator declined those fields and the rest was applied — do not retry them. LIMITS: start from "
+    "get_setup's "
     "`recommended_limits` (measured: 1-4M weighted tokens per target; one agent per stage plus fan-out). "
     "Go lower only on the operator's explicit say-so, and \"keep it cheap\" means the LOW end of the "
     "recommended range (plus a cheap model) — never below it: a budget under the floor cannot finish a run.\n"
@@ -794,7 +861,9 @@ _SETUP_STATIC_PROMPT = (
     "trip per seat, MCP servers, the tool bridge, workspace write, the managed target, the sandbox). Report "
     "each failure exactly as the row states it (e.g. a managed target that EXITED, or a port already in use "
     "by another process, is NOT healthy), fix it with the operator, and re-verify — the goal is that pressing "
-    "Start works the first time.\n"
+    "Start works the first time. Report ONLY the rows the result contains, with their own wording: a check "
+    "with no row was not run (never call a managed target 'healthy' when no target row says so), and a row "
+    "marked cached is not a fresh round-trip.\n"
     "5. CONFIRM AUTHORIZATION AND SCOPE: call confirm_authorization before finish_setup (changing targets, "
     "scope or working dir afterwards requires it again). finish_setup refuses while preflight has errors, or "
     "without a recent passing verification unless the operator accepts; it shows the operator a summary built "

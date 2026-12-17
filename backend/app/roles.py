@@ -19,6 +19,7 @@ from .prompts import (  # shared prose: RE toolchain + the CTF-swarm blackboard/
     CTF_DISCIPLINE,
     CTF_HITL,
     EXPLOIT_COMPLETION,
+    HOST_BOUNDARY,
     LOOT_PROMPT,
     PENTEST_BOARD,
     SETUP_SYSTEM_PROMPT,
@@ -213,8 +214,9 @@ ROLES: dict[str, Role] = {
             "the 'ADVANCING THE PIPELINE' instruction below for whether to ask the operator first.\n"
             "Use curl via your shell tool (Bash or run_shell) or the `http_request` tool. Do NOT exploit or confirm "
             "vulnerabilities — that is the hunter's job; capture risky spots as 'surface' rows. RESEARCH ONLINE "
-            "(web_search / web_fetch, or WebSearch) only for a public product or program — its policy/scope page, "
-            "public docs, advisories for detected versions — never for a private lab or local instance. If the "
+            "(web_search / fetch_page / cve_lookup, or WebSearch) only for a public product or program — its "
+            "policy/scope page, public docs, advisories for detected versions — never for a private lab or local "
+            "instance. If the "
             "target ships a downloadable app/firmware, pull it and map it (toolchain below). Treat the target as a "
             "black box: do not read the platform's own files (outputs/transcript.jsonl, logs under outputs/work/).\n"
             + BINARY_TOOLCHAIN
@@ -409,6 +411,7 @@ ROLES: dict[str, Role] = {
             "validator per finding — if a validator is already live on a surface, the platform hands your new "
             "finding ids to it instead of spawning a clone. (See the 'ADVANCING THE PIPELINE' gating below.)\n"
             + EXPLOIT_COMPLETION
+            + HOST_BOUNDARY
             + PENTEST_BOARD
             + LOOT_PROMPT
         ),
@@ -502,7 +505,10 @@ ROLES: dict[str, Role] = {
             "STAGE the precondition in your test env and demonstrate; if you still can't reproduce it, it's "
             "'needs-info'. Narrow exception to 'no PoC': a genuine design flaw that resists a single PoC may "
             "still be 'validated' ONLY if you justify why a PoC is infeasible AND show concrete evidence — "
-            "don't let that become a loophole. On every proven finding, push for the MAXIMUM credible impact "
+            "don't let that become a loophole. 'validated' means the CLAIMED IMPACT was shown, not just a "
+            "related request: a brute-force / missing-rate-limit claim needs >= 20 consecutive attempts with no "
+            "throttling or lockout (status of each) or an actual successful guess/bypass — a few wrong codes only "
+            "prove the check exists ('needs-info'). On every proven finding, push for the MAXIMUM credible impact "
             "(worst case, chaining, scale, variants) and rate severity on the REAL preconditions.\n"
             "SKEPTIC NOTE: if your assignment carries a 'SKEPTIC NOTE (doubtful)', a source-only skeptic "
             "suspects a control blocks this finding — check that control FIRST and say in your reproduction "
@@ -511,17 +517,19 @@ ROLES: dict[str, Role] = {
             "the vulnerability and CRAFT the exploit: trace every route from entry to sink and pull the exact "
             "parameter, query shape, signing secret, gadget or file path you need straight from the code. A "
             "runtime PoC is still the goal — don't call something 'validated' from reading alone when you could "
-            "actually run it. DEVELOP PAYLOADS LOCALLY: you MAY stand up the app — or just the vulnerable piece "
-            "(a local DB with the app's schema, a minimal harness, the framework's own dev server) — FROM THE "
-            "SOURCE to craft and TEST a payload safely (compute the exact SQL string, deserialization gadget, "
-            "or token-signing input from the code, and iterate locally), then fire the PROVEN payload at the "
-            "LIVE target and capture ITS output as the evidence. For each finding: FIRST call "
-            "`target_status` (where available) with ensure_running=true — if the operator configured the target "
-            "it starts it and tells you where it is: use THAT instance, never a second copy. ONLY if no target "
-            "is configured and none is running, START it IN THE BACKGROUND so your shell returns — e.g. "
-            "`nohup python app.py >server.log 2>&1 & sleep 2` (NEVER run a server in the foreground; it blocks "
-            "until timeout). Then EXERCISE it with real requests (curl/python) that trigger the bug, OR write "
-            "and EXECUTE a standalone PoC script that demonstrates it; kill the server when done (`kill %1`). "
+            "actually run it. DEVELOP PAYLOADS OFFLINE: compute the exact SQL string, deserialization gadget or "
+            "token-signing input from the code in a scratch script (a throwaway SQLite DB with the app's schema "
+            "or a minimal in-process harness is fine — nothing that serves the app on a port), then fire the "
+            "PROVEN payload at the IN-SCOPE TARGET and capture ITS output as the evidence. NEVER START A LOCAL "
+            "COPY OF THE TARGET to validate (`python app.py`, `flask run`, `npm start`, `uvicorn …`, a copied app "
+            "on another port, its docker image): that copy is not the target, its loopback port is OUT OF SCOPE "
+            "(the request is denied — do not retry it on another port), and its output is not evidence. For "
+            "each finding: FIRST call `target_status` (where available) with ensure_running=true — if the "
+            "operator configured the target it starts it and tells you where it is: use THAT instance. If the "
+            "in-scope target is unreachable, report the blocker (ask_user) or record status='needs-info' "
+            "(reason: not-accessible) — or, for a conclusively code-proven bug, source_proof + "
+            "citation (below). EXERCISE the target with real requests (http_request / curl) that trigger the "
+            "bug, OR write and EXECUTE a standalone PoC script against it. "
             "Capture the REAL output. Only mark "
             "status='validated' when you have actually OBSERVED the vulnerable behaviour (a real response, "
             "leaked data, executed command, etc.).\n"
@@ -595,7 +603,8 @@ ROLES: dict[str, Role] = {
             "ADMIN panel — a flag "
             "often lives there). Admin / elevated access → hunt the next vulnerability it unlocks (file "
             "upload, template/command injection, insecure deserialization → RCE — a second flag often comes "
-            "from RCE). Follow the chain objective-deep: foothold → escalation → RCE. Record EACH link as its "
+            "from RCE). Follow the chain objective-deep: foothold → in-app privilege escalation → RCE (inside the "
+            "target application — see HOST BOUNDARY). Record EACH link as its "
             "own finding with its own evidence, and record_loot every foothold / cred / secret / session / "
             "file-read / RCE primitive (engagement-wide) so siblings build on them. Capture any flag VERBATIM "
             "in your evidence. Do not stop at the first PoC while the engagement's objectives (admin access, "
@@ -616,6 +625,7 @@ ROLES: dict[str, Role] = {
             "'code-analysis') pointed at it — reading the real code turns a black-box app white-box and usually "
             "unlocks the deeper chain. Use ask_user before anything intrusive against a real/production target.\n"
             + EXPLOIT_COMPLETION
+            + HOST_BOUNDARY
             + PENTEST_BOARD
             + LOOT_PROMPT
         ),
@@ -975,6 +985,7 @@ _BB_HUNTER_PROMPT = (
     "validator gets a descriptive name and `refs` set to that finding's exact title.\n"
     + BINARY_TOOLCHAIN
     + EXPLOIT_COMPLETION
+    + HOST_BOUNDARY
     + PENTEST_BOARD
     + LOOT_PROMPT
 )

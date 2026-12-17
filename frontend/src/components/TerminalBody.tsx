@@ -58,9 +58,46 @@ function headerName(line: Line): string {
   return line.toolName || line.text.replace(/^❯\s*/, "").split(/\s+/)[0] || "";
 }
 
+// The research tools reach the public internet (never the target); their rows say so up front.
+const RESEARCH_TOOLS = new Set(["cve_lookup", "web_search", "research_search", "fetch_page"]);
+
+/** A tool name without an MCP server prefix (mcp__hitl__browser → browser). */
+export function baseToolName(name: string): string {
+  return name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
+}
+
+function scalar(input: Record<string, unknown> | undefined, key: string): string {
+  const v = input?.[key];
+  return v === null || v === undefined || typeof v === "object" ? "" : String(v).trim();
+}
+
+/** Summary for the research tools and the browser, or null for any other tool. */
+function specialSummary(name: string, input: Record<string, unknown> | undefined): string | null {
+  if (name === "cve_lookup") {
+    const what = scalar(input, "cve_id") || scalar(input, "cpe")
+      || [scalar(input, "vendor"), scalar(input, "product") || scalar(input, "package"), scalar(input, "version")]
+        .filter(Boolean).join(" ");
+    const kev = input?.kev_only === true ? " (known exploited only)" : "";
+    return `internet · CVEs for ${what || "?"}${kev}`;
+  }
+  if (RESEARCH_TOOLS.has(name)) {
+    const what = scalar(input, "query") || scalar(input, "url");
+    return `internet · ${name === "fetch_page" ? "fetch " : "search "}${firstLine(what)}`;
+  }
+  if (name === "browser") {
+    const action = scalar(input, "action");
+    if (!action) return null;
+    const what = scalar(input, "url") || scalar(input, "selector") || scalar(input, "text") || scalar(input, "key");
+    return what ? `${action} ${firstLine(what)}` : action;
+  }
+  return null;
+}
+
 /** One-line description of WHAT a tool call did (the path it read, the command it ran, …) for the row summary. */
 export function toolSummary(line: Line): string {
   const input = line.input;
+  const special = specialSummary(baseToolName(headerName(line)), input);
+  if (special !== null) return special;
   const command = str(input, ["command", "cmd"]);
   if (command) return firstLine(command);
   const path = str(input, PATH_KEYS);

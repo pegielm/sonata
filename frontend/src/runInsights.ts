@@ -12,18 +12,30 @@ type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 
 export type EndReason =
   | "completed" | "stopped" | "paused" | "rate_limit" | "overloaded" | "model_error" | "turn_cap" | "budget"
-  | "give_up" | "error";
+  | "give_up" | "model_refusal" | "error";
 
 const END_REASON: Record<string, { label: string; tone: Tone; help: string }> = {
   completed: { label: "Completed", tone: "success", help: "The agent finished its task." },
   stopped: { label: "Stopped", tone: "neutral", help: "Stopped by the operator." },
   paused: { label: "Paused", tone: "warning", help: "Paused; it continues when resumed." },
-  rate_limit: { label: "Rate limited", tone: "warning", help: "The provider rate-limited the model; it can be retried." },
+  rate_limit: {
+    label: "Rate limited",
+    tone: "warning",
+    help: "The provider rate-limited the model. Sonata resumes the agent automatically when the limit resets.",
+  },
   overloaded: { label: "Provider overloaded", tone: "warning", help: "The provider was overloaded; it can be retried." },
   model_error: { label: "Model error", tone: "danger", help: "The model call failed." },
   turn_cap: { label: "Step limit reached", tone: "warning", help: "The agent used all the steps of its turn." },
-  budget: { label: "Budget used up", tone: "danger", help: "A token or time budget stopped the agent." },
+  budget: { label: "Budget used up", tone: "warning", help: "A token or time budget stopped the agent. Raise the budget to let it continue." },
   give_up: { label: "Gave up", tone: "warning", help: "The agent concluded it could not make progress." },
+  model_refusal: {
+    label: "Refused by model safety",
+    tone: "danger",
+    help:
+      "The model provider's safety system refused this agent's turn. Sonata ended the agent instead of retrying " +
+      "(the same conversation would be refused again); the rest of the pipeline continued. Review the transcript " +
+      "and re-run the stage on another model or with a narrower task if the work is still needed.",
+  },
   error: { label: "Error", tone: "danger", help: "The agent ended on an error." },
 };
 
@@ -47,13 +59,20 @@ export function retryAfterSeconds(detail: string | null | undefined): number | n
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
-/** "Retry possible in 0:42" / "Retry possible now": the countdown from when the session ended. */
+/** "Retry possible in 0:42" / "Retry possible now": the countdown from when the session ended. When the backend
+ *  scheduled the resume itself (a rate-limit back-off: "retry after 3600s - auto-resume at 02:51 …") it reads
+ *  "Auto-resume in 1:00:00" / "Resuming now". */
 export function retryCountdown(detail: string | null | undefined, endedAt: number | null | undefined, now: number): string | null {
   const wait = retryAfterSeconds(detail);
   if (wait === null) return null;
+  const auto = /auto-resume/i.test(detail ?? "");
   const left = Math.ceil((endedAt ?? now) + wait - now);
-  if (left <= 0) return "Retry possible now";
-  return `Retry possible in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  if (left <= 0) return auto ? "Resuming now" : "Retry possible now";
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const s = String(left % 60).padStart(2, "0");
+  const clock = h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  return `${auto ? "Auto-resume in" : "Retry possible in"} ${clock}`;
 }
 
 export interface PipelineIdle {
@@ -71,7 +90,7 @@ export function pipelineIdleText(idle: PipelineIdle | null | undefined, running:
 
 /** The agent to open from the banner: the one that ended most recently for a reason that needs attention. */
 export function stalledAgent(sessions: Session[]): Session | null {
-  const needs = new Set(["rate_limit", "overloaded", "model_error", "turn_cap", "budget", "give_up", "error"]);
+  const needs = new Set(["rate_limit", "overloaded", "model_error", "turn_cap", "budget", "give_up", "model_refusal", "error"]);
   const stalled = sessions.filter((s) => !s.closed && (s.kind ?? "agent") === "agent" && (needs.has(s.endReason ?? "") || s.status === "error"));
   return stalled.sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))[0] ?? null;
 }
@@ -219,6 +238,7 @@ export interface Approval {
   ruleId: string | null;
   rule: string | null;
   createdAt: number | null; // epoch seconds
+  allowlistable: boolean; // the backend accepts "always allow" for this rule (unknown → true)
   shell: string | null; // the shell the command would run in, when the request says
 }
 
@@ -231,6 +251,7 @@ export function approvalQueue(sessions: Session[], pentestId: string | null): Ap
       out.push({
         id: a.id, sessionId: s.id, agent: s.name, role: s.role ?? null, tool: a.tool || "tool", input: a.input ?? null,
         reason: a.reason ?? "", ruleId: a.rule_id ?? null, rule: a.rule ?? null, createdAt: a.created_at ?? null, shell: a.shell ?? null,
+        allowlistable: a.allowlistable !== false,
       });
     }
   }

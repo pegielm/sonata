@@ -24,18 +24,23 @@ from . import board
 from . import loot as _loot
 from . import agent_loot as _agent_loot
 from . import agent_extra as _agent_extra
+from . import agent_research as _agent_research
+from . import research as _research
 from . import autonomy as _autonomy
 from . import budget as _budget
 from . import checkpoints
 from . import lessons as _lessons
 from . import conclude as _conclude
 from . import finding_gate
+from . import envelope as _envelope
 from . import mcp as mcp_mod
 from . import orchestrator as _orch
+from . import pacing as _pacing
 from . import resume_store
 from . import sandbox as _sandbox
 from . import skeptic as _skeptic
 from . import transcripts
+from . import validation_coverage as _vc
 from .claude_adapter import build_options
 from .copilot_adapter import CopilotAgent
 from .cursor_adapter import CursorAgent
@@ -170,6 +175,7 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
             # finding's own location host), not just the primary target_address, so a finding on one
             # target is not rejected for failing to mention the primary target's host.
             loc = ""
+            existing = {}
             try:
                 existing = knowledge.get_finding(base, p.get("id", "")) or {}
                 loc = existing.get("location") or ""
@@ -188,6 +194,7 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
                 source_available=source_available,
                 source_dir=source_dir, evidence_id=evid,
                 poc_path=str(p.get("poc_path") or ""), outputs_dir=base,
+                finding=existing, reproduction=str(p.get("reproduction") or ""),
             )
             patch = {
                 "status": status,
@@ -202,6 +209,8 @@ def make_callbacks(base: str, target_address: str | None = None, targets: list[s
                 "needs_info_reason": (finding_gate.coerce_needs_info_reason(p.get("needs_info_reason")) or None)
                 if status == finding_gate.NEEDS_INFO else "",
                 "next_step": p.get("next_step"),
+                # the validation trail credits the VALIDATOR (not the finding's author) with this verdict
+                "validated_by": session_id or None,
             }
             return knowledge.update_finding(base, p.get("id", ""), patch)
         except Exception:
@@ -542,6 +551,10 @@ async def launch_agent(
         os.makedirs(work_dir, exist_ok=True)
     except Exception:
         work_dir = None  # fall back to the shared outputs/work in the prompt
+    try:  # agents Glob outputs/findings/*.md for dedup before the first finding exists (a "does not exist" error)
+        os.makedirs(os.path.join(base, "findings"), exist_ok=True)
+    except Exception:
+        pass
     # A custom prompt overrides the role's wording but NOT its tool grants.
     _autonomy.prepare_launch(pentest)  # autonomy level → phase gate auto-advance + policy task (no-op if supervised)
     sys_prompt = (
@@ -549,6 +562,9 @@ async def launch_agent(
         + (system_prompt or role_def.prompt)
         + prompts.phase_gate(role_def, pentest)
         + _agent_extra.prompt_hints(role_def, runtime)  # one line per granted browser / propose_lesson tool
+        + (_agent_research.prompt_hint(role_def, runtime)  # cve_lookup / web_search / fetch_page
+           if _research.enabled_for(pentest) else "")
+        + _pacing.prompt_block(pentest, role_def)  # noise profile rate flags ('' when off or no shell)
         + prompts.autonomy_note(_autonomy.level(pentest), pentest.get("standing_instructions"))  # '' if supervised
     )
     task = task_override or role_def.task
@@ -579,9 +595,10 @@ async def launch_agent(
             if not ref_ids
             else ("scoped handover inherited from your parent" if inherited else "scoped handover")
         )
+        # Written by earlier agents from target content → framed as untrusted data (envelope.py).
         task += (
             f"\n\n--- upstream knowledge handed to you (from ./outputs/) · {how} ---\n"
-            + upstream
+            + _envelope.frame("upstream-knowledge", upstream)
             + "\n--- end upstream knowledge ---"
         )
     if context:  # the scoped assignment a parent handed down
@@ -592,7 +609,8 @@ async def launch_agent(
     if not resume and role_def.key in _agent_loot.LOOT_ROLES:
         _ld = _loot.digest(base)
         if _ld:
-            task += f"\n\n--- loot found elsewhere in this engagement ---\n{_ld}\n--- end loot ---"
+            task += (f"\n\n--- loot found elsewhere in this engagement ---\n{_envelope.frame('loot', _ld)}"
+                     "\n--- end loot ---")
     if not resume:  # cross-engagement lessons for analysis/planner/researcher roles ('' when none match / off)
         task += _lessons.prompt_block(pentest, role_def.key)
 
@@ -704,6 +722,14 @@ async def launch_agent(
     # conclude fallback: one 'bank what you confirmed' turn after an abnormal end. In assisted/autonomous mode
     # a turn/step-cap end auto-continues ONCE first — budgets are the brake, not the per-turn cap.
     _conclude.attach(agent, role_def, continue_on_cap=_autonomy.unattended(pentest))
+    # rate-limit back-off: a turn that ended on the provider's rate limit is resumed in place once the limit
+    # resets (capped by the run's deadline) instead of being concluded / treated as finished (ratelimit.py).
+    from . import ratelimit as _ratelimit
+    _ratelimit.attach(agent, pid)
+    # model safety refusal: terminal for this agent — recorded, latched as stopped (nothing re-drives it, not
+    # even the conclude fallback above) and ended; the pipeline continues (refusal.py). Outermost observer.
+    from . import refusal as _refusal
+    _refusal.attach(agent, pid)
     register_live(agent)
     # LINEAGE: a RE-LAUNCH of an existing session (resume_session, or any re-entry that reuses the
     # session_id) carries NO parent_id / context / refs, so the second `spawned` event would blank the agent
@@ -747,6 +773,7 @@ async def launch_agent(
     # the wrong one. The client de-dups: a root it already added from the HTTP response is upgraded, not
     # duplicated. (`announce` is retained as a no-op flag for call-site readability.)
     _budget.on_launch(spawn_meta, pentest)  # accounting + effective (hierarchical) budget, before it starts
+    _vc.ensure_started()  # validation coverage: sweep findings nobody handed to a validator (no-op if supervised)
     await bus.publish({"kind": "spawned", **spawn_meta})
     await _autonomy.after_launch(pentest, session_id)  # the auto_approve_risky warning note (unattended only)
     # Docker sandbox: say where this worker's effects happen (in the container, or — when it cannot be
@@ -830,6 +857,9 @@ def make_spawn_callback(
         if not (role in ("reporter", "ctf-coordinator") and live_find_by_role(pid, role) is not None):
             refused = _budget.admission_error(PENTESTS.get(pid, pentest), role)
             if refused:
+                if role == "validator" and _vc.applies(PENTESTS.get(pid, pentest)):
+                    refused += (" Your reported findings are NOT lost: the platform hands every unvalidated "
+                                "finding to a validator automatically when a slot frees (validation coverage).")
                 return {"error": refused}
         # SKEPTIC routing (skeptic.py): one skeptic per batch; no validator for a skeptic-refuted finding.
         guard = _skeptic.spawn_guard(_outputs_dir(PENTESTS.get(pid, pentest)), role, args, spawn_counts)
@@ -859,6 +889,14 @@ def make_spawn_callback(
         # send it the new validated finding as a follow-up turn so it folds it into the report. Only spawn a
         # reporter if none is alive (the first handoff, or after the operator closed it).
         if role == "reporter":
+            # REPORTER ONCE, AFTER VALIDATION (validation_coverage.py): while the first reporter is deferred,
+            # further hand-offs only add their context to it.
+            p_rep = PENTESTS.get(pid, pentest)
+            if _vc.is_deferred(pid):
+                _vc.defer_reporter(p_rep, {}, (args.get("context") or "").strip(), parent_id)
+                return {"queued": True, "deferred": True, "role": "reporter", "message": (
+                    "The final reporter starts once validation of every finding has settled; your hand-off was "
+                    "added to it. Do NOT retry — finish your summary.")}
             rep = live_find_by_role(pid, "reporter")
             if rep is not None and _is_stopped(rep.session_id):
                 rep = None  # stopping: do not feed it (and do not resume it below — its handle is closed)
@@ -866,6 +904,7 @@ def make_spawn_callback(
             # each spawn one (the first may already have gone idle/exited when the second finishes). If a
             # reporter was launched earlier but is no longer live, RESUME it and feed it rather than spawning
             # a second — so the map + report stay single-reporter.
+            prior = None
             if rep is None:
                 prior = next((sid for sid, m in AGENT_META.items()
                               if m.get("pentest_id") == pid and m.get("role") == "reporter"), None)
@@ -890,6 +929,17 @@ def make_spawn_callback(
                                    "from_id": parent_id, "pentest_id": pid})
                 return {"id": rep.session_id, "name": "reporter", "role": "reporter",
                         "queued": True}
+            # The FIRST reporter of the pentest: if validation has not settled yet (validators working, or
+            # findings that can still be handed to one), defer it — it launches once, with every hand-off.
+            if rep is None and not prior and _vc.applies(p_rep) and not _vc.settled(p_rep, exclude=parent_id):
+                _vc.defer_reporter(p_rep, {
+                    "name": args.get("name"), "refs": args.get("refs"), "model": model, "runtime": runtime,
+                    "provider_id": provider_id, "mcp_ids": mcp_ids, "reasoning_effort": reasoning_effort,
+                    "parent_id": parent_id, "parent_refs": parent_refs, "depth": depth + 1,
+                }, (args.get("context") or "").strip(), parent_id)
+                return {"queued": True, "deferred": True, "role": "reporter", "message": (
+                    "Validation is still running on other findings, so the final reporter will start once it has "
+                    "settled (your hand-off is included). Do NOT retry — finish your summary.")}
         # ONE live CTF coordinator per run, kept alive to re-plan the swarm. A solver reporting back spawns
         # role="ctf-coordinator" → FEED the live coordinator a follow-up turn (don't spawn a duplicate), so
         # the loop continues: solver finishes → coordinator re-reads the board → dispatches the next wave.
@@ -919,6 +969,14 @@ def make_spawn_callback(
         if role == "validator":
             base = _outputs_dir(p_live)
             fids = _validator_fids(base, args)
+            # (a) nothing left to prove: every finding this spawn is for is already VALIDATED — typically a
+            # duplicate report that the store merged into an existing, validated finding (knowledge.write_finding).
+            if fids and not args.get("_decided") and all(
+                    (knowledge.get_finding(base, f) or {}).get("status") == "validated" for f in fids):
+                return {"error": (
+                    f"finding(s) {', '.join(fids)} are already VALIDATED (a duplicate report is merged into the "
+                    "existing finding, not validated again) — no validator is needed. Do NOT spawn one; continue "
+                    "with your other work.")}
             # (e) wrap-up band: only validators for a critical/high finding start now.
             if _budget.in_wrapup_band(p_live) and fids:
                 if not any(s in ("critical", "high") for s in _finding_severities(base, fids)):
@@ -1042,7 +1100,8 @@ def make_spawn_callback(
             prop = _orch.create_proposal(
                 pid, role=role, brief=str(args.get("context") or ""),
                 target=str(args.get("target") or args.get("refs") or "") or None,
-                requested_by=parent_id or "", reason="agent spawn request", refs=args.get("refs"),
+                requested_by=parent_id or "", proposer=parent_id or "", reason="agent spawn request",
+                refs=args.get("refs"),
                 model=c_model, runtime=c_runtime, provider_id=c_provider,
                 extra={"name": args.get("name"), "parent_id": parent_id, "parent_refs": parent_refs,
                        "depth": depth + 1, "mcp_ids": c_mcp, "reasoning_effort": c_effort,
@@ -1114,8 +1173,14 @@ def _depth_limit(pentest: dict) -> int:
 
 
 async def _inform_requester(pentest: dict, prop: dict, text: str) -> None:
-    """Tell the agent that requested a spawn how its proposal was resolved (if it is still live)."""
-    rid = prop.get("requested_by")
+    """Tell the agent that PROPOSED a spawn how its proposal was resolved (if it is still live). Only the proposer:
+    a platform-made proposal (validation coverage, the watchdog, a retest) notifies nobody — its `requested_by`
+    is attribution, and that session never asked for the spawn. Proposals stored before `proposer` existed fall
+    back to requested_by for an agent's own spawn request only."""
+    if "proposer" in prop:
+        rid = prop.get("proposer") or ""
+    else:
+        rid = prop.get("requested_by") if prop.get("reason") == "agent spawn request" else ""
     agent = live_get(rid or "")
     if agent is None or _is_stopped(rid or ""):
         return
@@ -1268,7 +1333,8 @@ def build_finish_digest(base: str, session_id: str, *, summary: str = "", next_a
                          f"from {r.get('where_found') or 'n/a'})")
     if next_ask.strip():
         lines.append("Asked for next: " + next_ask.strip()[:400])
-    return "\n".join(lines)
+    # Everything after the header is the agent's own words / records → framed as untrusted data (envelope.py).
+    return lines[0] + ("\n" + _envelope.frame("agent-report", "\n".join(lines[1:])) if len(lines) > 1 else "")
 
 
 # ---- helper subagents (spawn_subagent) ----
@@ -1476,12 +1542,11 @@ async def _ensure_orchestrator(pentest: dict):
                 return ov
         except Exception:
             log.exception("resuming the orchestrator session failed (pentest=%s)", pid)
-    # No overseer ever ran for this pentest — start one on the configured seat (else the claude default).
-    seat = next((a for a in PENTESTS.get(pid, pentest).get("agents", [])
-                 if a.get("role") in ("overseer", "orchestrator") and (a.get("runtime") or "").strip()), {})
+    # No overseer ever ran for this pentest — start one on the configured seat, else the roster's runtime/model.
+    seat = _orch.overseer_seat(PENTESTS.get(pid, pentest))
     try:
         body = AssistantBody(pentest_id=pid, kind="overseer", model=seat.get("model"),
-                             runtime=(seat.get("runtime") or "claude"), provider_id=seat.get("provider_id"))
+                             runtime=seat.get("runtime") or "claude", provider_id=seat.get("provider_id"))
         await launch_assistant(body)
     except Exception:
         log.exception("launching the orchestrator session failed (pentest=%s)", pid)

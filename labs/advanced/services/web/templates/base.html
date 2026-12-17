@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Fernhollow Supply{% endblock %}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; color: #223; background: #f6f5f0; }
+    header, footer { background: #2f4f3a; color: #eee; padding: .7rem 1.2rem; }
+    header a, footer a { color: #d9ecd0; margin-right: 1rem; }
+    main { max-width: 860px; margin: 1.5rem auto; padding: 0 1rem; }
+    .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 1rem; margin-bottom: 1rem; }
+    .error { color: #a12; }
+    table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid #ddd; padding: .3rem; text-align: left; }
+    small { color: #666; }
+  </style>
+</head>
+<body>
+<header>
+  <a href="/"><b>Fernhollow Supply</b></a>
+  {% if me %}
+    <a href="/notes">Notes</a><a href="/orders">Orders</a><a href="/profile">Profile</a>
+    {% if me['role'] == 'admin' %}<a href="/admin/">Admin</a>{% endif %}
+    <a href="/logout">Log out ({{ me['username'] }})</a>
+  {% else %}
+    <a href="/login">Log in</a>
+  {% endif %}
+</header>
+<main>{% block body %}{% endblock %}</main>
+<footer>
+  <a href="/about">About</a>
+  <a href="/help">Help centre</a>
+  <a href="/partners/sso">Partner portal</a>
+  <a href="{{ billing_url }}api/v1/health">Billing API</a>
+  <a href="{{ console_url }}">Legacy console</a>
+  <small>&copy; Fernhollow Supply (fictional)</small>
+</footer>
+</body>
+</html>

@@ -1,0 +1,2 @@
+# Allow the storefront service account to run the backup job.
+storefront ALL=(root) NOPASSWD: /opt/ops/backup.sh

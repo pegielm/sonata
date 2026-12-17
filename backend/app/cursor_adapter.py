@@ -524,7 +524,9 @@ class CursorAgent:
         if self._chat_id:
             args += ["--resume", self._chat_id]
         args.append(text)  # prompt is the trailing positional arg (no `--` separator)
-        env = dict(os.environ)
+        from . import envguard  # lazy
+
+        env = envguard.runtime_env("cursor")  # scrubbed: no backend secrets, only Cursor's own key
         if self.api_key:
             env["CURSOR_API_KEY"] = self.api_key
         argv = [*self._prefix, *args]
@@ -918,6 +920,10 @@ class CursorAgent:
             extra = await agent_extra.bridge_dispatch(self, tool, args)
             if extra is not None:
                 return extra
+            from . import agent_research  # cve_lookup / web_search / fetch_page (public internet; role-gated)
+            rres = await agent_research.bridge_dispatch(self, tool, args)
+            if rres is not None:
+                return rres
             from . import agent_subagent  # spawn_subagent helper (shared with every runtime)
             sub = await agent_subagent.bridge_dispatch(self, tool, args)
             if sub is not None:

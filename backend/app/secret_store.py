@@ -313,7 +313,9 @@ def resolve(stored: str) -> str:
     """The value to USE: ``env:NAME`` → os.environ[NAME] ('' if unset), else `reveal(stored)`."""
     name = env_ref_name(stored)
     if name is not None:
-        val = os.environ.get(name)
+        from . import envguard  # lazy: quarantined credentials live in its stash, not os.environ
+
+        val = envguard.getenv(name)
         if val is None:
             log.warning("secret reference env:%s is not set in the environment", name)
             return ""
@@ -334,11 +336,25 @@ def _secret_paths(collection: str, doc: dict) -> list[tuple[str, ...]]:
             if isinstance(d, dict):
                 out.extend((field, k) for k, v in d.items() if isinstance(v, str))
         return out
+    if collection == "settings":
+        paths: list[tuple[str, ...]] = []
+        n = doc.get("notify")  # the notification webhook URL (notify.py) carries its token in the path
+        if isinstance(n, dict) and isinstance(n.get("url"), str) and n["url"]:
+            paths.append(("notify", "url"))
+        r = doc.get("research")  # research API keys + the SearXNG URL (research.py)
+        if isinstance(r, dict):
+            for k in ("brave_api_key", "nvd_api_key", "searxng_url"):
+                if isinstance(r.get(k), str) and r[k]:
+                    paths.append(("research", k))
+        c = doc.get("claude")  # the long-lived Claude token for Docker workers (claude_auth.py)
+        if isinstance(c, dict) and isinstance(c.get("oauth_token"), str) and c["oauth_token"]:
+            paths.append(("claude", "oauth_token"))
+        return paths
     return []
 
 
 def is_secret_collection(collection: str) -> bool:
-    return collection in ("providers", "mcp_servers")
+    return collection in ("providers", "mcp_servers", "settings")
 
 
 # (collection, doc_id, path) -> (in-memory value, stored value). Lets a re-save of an unchanged field write

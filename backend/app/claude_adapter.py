@@ -37,6 +37,7 @@ from claude_agent_sdk import (
 
 from .finding_gate import gate_message as _gate_msg
 from . import command_policy as _cp
+from . import envguard as _envguard
 from . import confinement as _conf
 from . import operator_shell as _operator_shell
 from . import scope as _scope
@@ -77,6 +78,16 @@ def set_auto_approve(session_id: str, on: bool) -> None:
         _AUTO_APPROVE.add(session_id)
     else:
         _AUTO_APPROVE.discard(session_id)
+
+
+def host_protected_reason(reason: str | None) -> bool:
+    """A gate reason carrying a command_policy.HOST_PROTECTED rule (the operator's credential stores / container
+    engine, or post-exploitation of the target's host): a human decides EACH such request — a session's blanket
+    auto-approve does not cover it."""
+    if not reason:
+        return False
+    from . import command_policy as _cpol
+    return any(i in _cpol.HOST_PROTECTED for i in _cpol.rule_ids_of(reason))
 
 
 # The two documented legacy false positives: `john` / `format X:` matched anywhere in the string, so
@@ -129,11 +140,21 @@ def scope_escalation(hosts: list, pentest: dict | None) -> str | None:
 
 def _scope_parts(hosts: list, pentest: dict | None) -> list[tuple[int, str]]:
     """(priority, reason) pairs for `scope_escalation` — 1 = out of scope, 3 = port not determinable."""
-    if not pentest or not hosts:
+    if not hosts:
         return []
-    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope"))
-    if not sc.is_defined:
-        return []
+    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope")) if pentest else None
+    if sc is None or not sc.is_defined:
+        # Undefined scope: nothing says the operator meant THIS machine or a link-local (cloud metadata)
+        # address — ask before an agent touches one (self_guard; the backend itself is a hard deny upstream).
+        from . import self_guard
+
+        hits = []
+        for h in hosts:
+            host, port = (h.host, h.port) if isinstance(h, _scope.Endpoint) else (str(h), None)
+            r = self_guard.undefined_scope_reason(host, port, resolve=False)
+            if r:
+                hits.append(r)
+        return [(1, r) for r in dict.fromkeys(hits)][:3]
     v = _scope.check(sc, hosts, allow=SCOPE_TOOLING_ALLOW)
     parts: list[tuple[int, str]] = []
 
@@ -170,8 +191,221 @@ def _url_endpoint(url: str) -> Any:
     return _scope.endpoint_from_url(url if "://" in url else "https://" + url)
 
 
+_HOSTPORT_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.\-]+):(\d{1,5})(?![\d.])")
+
+
+def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
+                     pentest_id: str | None = None, cwd: str | None = None,
+                     sandboxed: bool = False) -> str | None:
+    """A reason to REFUSE a tool call outright (no operator prompt, no autonomy auto-approval), or None.
+
+    Today: any shell / web call whose destination is the sonata backend itself (self_guard), file-tool paths
+    outside what the agent may touch (file_guard), and — on the operator's machine (not `sandboxed`, i.e. the
+    shell does not run in a sonata Docker container) — a shell command whose file operand is a protected root
+    (sonata data, the Claude token file, credential stores: file_guard.shell_verdicts) — and a shell HTTP client
+    that follows redirects while `auto_approve_out_of_scope` is off (`redirect_refusal`). Runs BEFORE
+    `_escalation_reason` in every gate."""
+    from . import self_guard
+    from . import script_scan as _ss
+
+    if not isinstance(tool_input, dict):
+        return None
+    from . import file_guard
+
+    fv = file_guard.verdict(tool_name, tool_input, cwd=cwd, pentest=_pentest_doc(pentest, pentest_id))
+    if fv and fv[0] == "deny":
+        return fv[1]
+    if tool_name == "Bash":
+        cmd = str(tool_input.get("command") or tool_input.get("cmd") or "")
+        if cmd and not sandboxed:
+            for action, why in file_guard.shell_verdicts(cmd, cwd=cwd, pentest=_pentest_doc(pentest, pentest_id)):
+                if action == "deny":
+                    return why
+        if cmd:
+            scan = _ss.scan_command(cmd)
+            for ep in list(scan.endpoints) + list(scan.mentions):
+                r = self_guard.self_reason(ep.host, ep.port, resolve=False)
+                if r:
+                    return r
+            # plus any literal host:port the extractor skipped (a bare `localhost:8000`, `127.1:8000`, …)
+            for m in _HOSTPORT_RE.finditer(cmd):
+                r = self_guard.self_reason(m.group(1), int(m.group(2)), resolve=False)
+                if r:
+                    return r
+            r = redirect_refusal(cmd, _pentest_doc(pentest, pentest_id))
+            if r:
+                return r
+        return None
+    if tool_name in _WEB_TOOLS:
+        ep = _url_endpoint(str(tool_input.get("url") or "").strip())
+        if ep is not None:
+            return self_guard.self_reason(ep.host, ep.port)
+        return None
+    return None
+
+
+# ---- shell HTTP clients that FOLLOW REDIRECTS (P0: an in-scope URL that 302s to an out-of-scope host) ----------
+# The scope gate sees only the URL in the command; a client that follows redirects then talks to wherever the
+# target sends it (verified: `curl -L` ended on an out-of-scope decoy). With a DEFINED scope such a command is a
+# destination-dimension escalation (only auto_approve_out_of_scope / a human clears it) unless it pins redirects.
+FOLLOW_REDIRECT_RULE_ID = "net-follow-redirect"
+_FOLLOW_HINT = ("use the http_request tool (it scope-checks every redirect hop) or curl without -L "
+                "(or with --max-redirs 0)")
+_PY_FOLLOW = re.compile(r"\brequests\.(?:get|post|put|patch|delete|head|options|request|Session)\b|"
+                        r"\burllib(?:\.request|2)?\.(?:urlopen|Request|build_opener)\b|\bfrom\s+urllib(?:\.request)?\s+"
+                        r"import\b[^\n]*\burlopen\b|\burlopen\s*\(|\baiohttp\.|\bhttpx\.[^\n]*follow_redirects\s*=\s*True",
+                        re.I)
+_PY_PINNED = re.compile(r"allow_redirects\s*=\s*False|follow_redirects\s*=\s*False|max_redirects\s*=\s*0", re.I)
+_JS_FOLLOW = re.compile(r"\bfetch\s*\(|\baxios\b|\bgot\s*\(", re.I)
+_JS_PINNED = re.compile(r"redirect\s*:\s*['\"](?:manual|error)['\"]|maxRedirects\s*:\s*0|followRedirect\s*:\s*false",
+                        re.I)
+
+
+def _follows_redirects(cmd: str) -> str:
+    """The redirect-following client in a shell command ('curl -L', 'wget', …) or ''."""
+    from . import script_scan as _ss
+
+    hits: list[str] = []
+
+    def argv_hit(argv: list[str]) -> None:
+        eff = _cp._strip_wrappers(list(argv), _cp._Acc(), {"depth": 0, "platform": "linux"}) or []
+        if not eff:
+            return
+        prog, args = _cp._base(eff[0]), eff[1:]
+        low = [a.lower() for a in args]
+        if prog == "curl":
+            follow = any(a in ("--location", "--location-trusted") for a in low) or \
+                any(re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", a) for a in args)
+            pinned = any(a in ("--max-redirs=0",) for a in low) or any(
+                a == "--max-redirs" and k + 1 < len(low) and low[k + 1] == "0" for k, a in enumerate(low))
+            if follow and not pinned:
+                hits.append("curl -L")
+        elif prog == "wget":
+            pinned = "--max-redirect=0" in low or any(
+                a == "--max-redirect" and k + 1 < len(low) and low[k + 1] == "0" for k, a in enumerate(low))
+            if not pinned and not any(a in ("--version", "-v", "--help", "-h") for a in low):
+                hits.append("wget (follows redirects by default)")
+        elif prog in ("http", "https", "httpie", "xh") and any(a in ("--follow", "-f") or
+                                                                   re.fullmatch(r"-[a-zA-Z]*F[a-zA-Z]*", b)
+                                                                   for a, b in zip(low, args)):
+            hits.append(f"{prog} --follow")
+        elif prog in ("iwr", "irm", "invoke-webrequest", "invoke-restmethod"):
+            if not any(a.startswith("-maximumredirection") and (a.endswith(":0") or
+                       (k + 1 < len(low) and low[k + 1] == "0")) for k, a in enumerate(low)):
+                hits.append(f"{prog} (follows redirects by default)")
+        elif prog in _cp._INTERPRETERS or re.fullmatch(r"python\d(\.\d+)?", prog):
+            for k, a in enumerate(args):
+                if a in ("-c", "-e", "--eval") and k + 1 < len(args):
+                    code_hit(prog, args[k + 1])
+                    break
+
+    def code_hit(prog: str, code: str) -> None:
+        if prog.startswith("python") or prog in ("py",):
+            if _PY_FOLLOW.search(code) and not _PY_PINNED.search(code):
+                hits.append(f"{prog} requests/urllib (follow redirects by default)")
+        elif prog in ("node",):
+            if _JS_FOLLOW.search(code) and not _JS_PINNED.search(code):
+                hits.append("node fetch/axios (follow redirects by default)")
+
+    try:
+        sp = _ss.split_command(cmd) if "<<" in cmd else None
+        if sp is not None:
+            for job in sp.jobs:
+                if job.lang == "python":
+                    code_hit("python3", job.body)
+                elif job.lang == "js":
+                    code_hit("node", job.body)
+                elif job.lang == "shell":
+                    r = _follows_redirects(job.body)
+                    if r:
+                        hits.append(r)
+        texts = _ss.shell_texts(cmd)
+    except Exception:  # noqa: BLE001
+        texts = [cmd]
+    for text in texts:
+        try:
+            segs, subs = _cp._lex(text)
+        except Exception:  # noqa: BLE001
+            continue
+        for sub in subs:
+            r = _follows_redirects(sub)
+            if r:
+                hits.append(r)
+        for seg in segs:
+            try:
+                argv = _cp._split_argv(seg.text)
+            except Exception:  # noqa: BLE001
+                continue
+            eff = _cp._strip_wrappers(list(argv), _cp._Acc(), {"depth": 0, "platform": "linux"}) or []
+            if eff and _cp._base(eff[0]) in _cp._SHELLS:
+                for k, a in enumerate(eff[1:]):
+                    if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a) and k + 2 < len(eff):
+                        r = _follows_redirects(eff[k + 2])
+                        if r:
+                            hits.append(r)
+                        break
+                continue
+            argv_hit(argv)
+    return hits[0] if hits else ""
+
+
+def redirect_follow_reason(cmd: str, doc: dict | None) -> str | None:
+    """The gate clause for a shell HTTP client that may follow a redirect off-scope, when the engagement scope is
+    DEFINED (no scope: nothing to leave). Destination dimension — see autonomy.classify_permission."""
+    if not doc or not cmd:
+        return None
+    try:
+        if not _scope.parse_scope(doc.get("target_address"), doc.get("scope")).is_defined:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    hit = _follows_redirects(cmd)
+    if not hit:
+        return None
+    return (f"an HTTP client that follows redirects ({hit}) - a redirect can lead to an out-of-scope host the "
+            f"scope check never sees; {_FOLLOW_HINT} [rule:{FOLLOW_REDIRECT_RULE_ID}]")
+
+
+def redirect_refusal(cmd: str, doc: dict | None) -> str | None:
+    """REFUSE (instead of asking the operator) a shell HTTP client that may follow a redirect off-scope, with
+    guidance on the safe alternative. Agents reached for `curl -L` / python requests constantly and each one
+    became an approval prompt; the pinned forms do the same job. Only `auto_approve_out_of_scope` lets such a
+    command through to the normal gate (which then approves it on that toggle)."""
+    if not doc or doc.get("auto_approve_out_of_scope"):
+        return None
+    if not redirect_follow_reason(cmd, doc):
+        return None
+    hit = _follows_redirects(cmd)
+    return (f"an HTTP client that follows redirects ({hit}) can be sent to an out-of-scope host the scope check "
+            "never sees, so it is not run. Use the http_request tool (it scope-checks every redirect hop), or pin "
+            "redirects: curl without -L or with --max-redirs 0, wget --max-redirect=0, python requests with "
+            "allow_redirects=False, fetch with redirect: 'manual'. Do not retry the same request in another "
+            f"redirect-following form. [rule:{FOLLOW_REDIRECT_RULE_ID}]")
+
+
+def local_copy_reason(cmd: str, doc: dict | None) -> str | None:
+    """The gate clause for a shell command that starts a local copy of a web app (`python app.py`, `flask run`,
+    …) in a pentest / bug-bounty engagement that HAS an in-scope target — validators kept proving findings on a
+    copy of the target on a loopback port (out of scope, denied, not evidence). None otherwise (no target: a
+    pure white-box review; CTF: running the given challenge locally is normal)."""
+    if not doc or str(doc.get("mode") or "pentest") == "ctf" or not cmd:
+        return None
+    from . import finding_gate as _fg
+    from . import script_scan as _ss
+
+    if not _fg.engagement_targets(doc):
+        return None
+    hit = _cp.local_app_launch("\n".join(_ss.shell_texts(cmd)))
+    if not hit:
+        return None
+    return (f"starts a local copy of the target application ({hit[:60]}) instead of using the in-scope target "
+            f"[rule:{_cp.LOCAL_APP_RULE_ID}]")
+
+
 def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None = None,
-                       pentest_id: str | None = None, shell: str | None = None) -> str | None:
+                       pentest_id: str | None = None, shell: str | None = None,
+                       cwd: str | None = None, in_container: bool = False,
+                       sandboxed: bool = False) -> str | None:
     """Return a human-readable reason to pause, or None to auto-allow. The shared gate for every runtime.
 
     Shell: escalates when EITHER `command_policy.classify` OR the legacy regexes say so (operator-facing
@@ -181,7 +415,15 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
     pentest's defined scope (`pentest` dict, or looked up live by `pentest_id`), or when a command's destination
     cannot be determined and it names no in-scope host. Non-GET `http_request` calls always escalate here
     (supervised = the human decides); `autonomy.classify_permission` auto-approves in-scope writes for
-    assisted / autonomous. Reasons: one short clause each, most important first, no duplicates."""
+    assisted / autonomous. Reasons: one short clause each, most important first, no duplicates.
+
+    `in_container` (set by the adapter ONLY when this shell runs in a FULL-CONTROL Docker sandbox): the
+    command-policy / legacy clauses that only matter on the operator's machine are dropped (app.full_control —
+    package installs, privilege/persistence/system changes, deletes outside /workspace, …). Scope, unknown
+    destinations, active scans, host-credential rules, network-exfil and unparseable/obfuscated clauses stay.
+
+    `sandboxed` (any sonata Docker sandbox — full control implies it): the shell's paths are the container's, so
+    the out-of-workspace shell file check (file_guard.shell_verdicts) is skipped; every other clause stays."""
     from . import script_scan as _ss
 
     cmd = ""
@@ -195,15 +437,23 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
         # judges it correctly. Defaults to the classifier's own host-shell inference when unset.
         v = _cp.classify(cmd, shell=shell) if shell else _cp.classify(cmd)
         shell_txt = "\n".join(_ss.shell_texts(cmd))  # heredoc bodies of python & co. are not shell text
+        policy: list[str] = []
         if v.escalate:
-            reasons.extend((0, r) for r in (v.reasons or ["a command the policy could not clear"]))
+            policy = list(v.reasons or ["a command the policy could not clear"])
         else:  # legacy patterns the classifier did not flag — kept so no old escalation is lost
             if _SUDO_RE.search(shell_txt):
-                reasons.append((0, "needs elevated privileges (sudo / admin)"))
+                policy.append("needs elevated privileges (sudo / admin)")
             if _legacy_hit(_DESTRUCTIVE_RE, shell_txt):
-                reasons.append((0, "a destructive / irreversible command"))
+                policy.append("a destructive / irreversible command")
             if _ADMIN_RE.search(shell_txt):
-                reasons.append((0, "a privileged system change"))
+                policy.append("a privileged system change")
+        if in_container and policy:
+            from . import full_control as _fc
+            policy, _relaxed = _fc.split_reasons(policy, cmd)
+        reasons.extend((0, r) for r in policy)
+        lc = local_copy_reason(cmd, doc)
+        if lc:
+            reasons.append((3, lc))
         if _legacy_hit(_SCAN_RE, shell_txt):
             reasons.append((4, "runs an active scan / fuzz / brute-force tool"))
         scan = _ss.scan_command(cmd)
@@ -211,9 +461,21 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
         u = unknown_destination(scan, doc)
         if u:
             reasons.append((2, u))
+        if not (sandboxed or in_container):
+            from . import file_guard as _fg_sh
+
+            for action, why in _fg_sh.shell_verdicts(cmd, cwd=cwd, pentest=doc):
+                reasons.append((0 if action == "deny" else 3, why))
+        rf = redirect_follow_reason(cmd, doc)
+        if rf:
+            reasons.append((3, rf))
+        if hosts:  # a shell HTTP client (curl / wget / python requests …): its payload can carry RCE commands
+            reasons.extend((0, r) for r in _cp.payload_escalation_reasons(*_cp.http_client_payloads(cmd)))
     elif tool_name in _WEB_TOOLS and isinstance(tool_input, dict):
         url = str(tool_input.get("url") or "").strip()
         method = str(tool_input.get("method") or "GET").strip().upper()
+        reasons.extend((0, r) for r in _cp.payload_escalation_reasons(
+            url, tool_input.get("body"), tool_input.get("headers"), tool_input.get("params")))
         if tool_name == "http_request" and method not in _HTTP_SAFE_METHODS:
             reasons.append((3, f"a state-changing HTTP request ({method})"))
         ep = _url_endpoint(url)
@@ -223,6 +485,11 @@ def _escalation_reason(tool_name: str, tool_input: dict, *, pentest: dict | None
                 reasons.append((2, "a URL whose host/port could not be parsed for the scope check"))
     if hosts:
         reasons.extend(_scope_parts(hosts, doc))
+    from . import file_guard  # native file tools (Read/Write/Edit/…): a path outside the workspace asks
+
+    fv = file_guard.verdict(tool_name, tool_input, cwd=cwd, pentest=doc)
+    if fv:
+        reasons.append((0 if fv[0] == "deny" else 3, fv[1]))
     ordered = [r for _p, r in sorted(reasons, key=lambda pr: pr[0])]
     return "; ".join(dict.fromkeys(ordered)) or None
 
@@ -254,6 +521,7 @@ def max_turns_note(msg: Any) -> str | None:
 # NB: this list goes stale silently (a plan/login-only setup has no API key, so the live fetch above never
 # runs and every operator sees exactly these strings). Refresh it when a new model ships.
 CLAUDE_MODELS_FALLBACK = [
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
     "claude-opus-5", "claude-sonnet-5",
     "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
 ]
@@ -264,7 +532,9 @@ async def list_claude_models(api_key: str | None = None, force: bool = False) ->
     global _claude_models_cache
     if _claude_models_cache is not None and not force:
         return _claude_models_cache
-    key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+    from . import envguard
+
+    key = api_key or envguard.getenv("ANTHROPIC_API_KEY")
     if not key:
         _claude_models_cache = list(CLAUDE_MODELS_FALLBACK)  # login-only: no key to query the API with
         return _claude_models_cache
@@ -299,6 +569,116 @@ def role_max_turns(role_def: Any, pentest: dict | None = None) -> int | None:
     if isinstance(override, int) and override > 0:
         return override
     return None  # no default cap — SDK max_turns=None runs until the task is done (or a budget stops it)
+
+
+# The Claude CLI's BUILT-IN subagent tools. A sonata agent must fan out through the platform (spawn_agent /
+# spawn_subagent): a native subagent bypasses the agent cap, budgets, roster runtimes, the transcript and the
+# validation pipeline. In real runs researchers "spawned a validator" with the built-in Agent tool, so their
+# findings never reached a real validator. ("Task" is the tool's older name.)
+NATIVE_SUBAGENT_TOOLS = ("Agent", "Task")
+
+
+# The Claude CLI's BUILT-IN tools sonata intends an agent to have — passed as the explicit base set
+# (ClaudeAgentOptions.tools → `--tools`), so any built-in a future CLI adds is OFF by default. MCP tools (the
+# platform's mcp__hitl__* and operator-attached servers) are not affected by this list. Names a given CLI does
+# not know are ignored by it (BashOutput / KillShell are older names of TaskOutput / TaskStop).
+# NOT included on purpose: the CLI's own PowerShell tool (the gate only classifies Bash — sonata's own-loop
+# run_powershell is the gated PowerShell path), Agent/Task (subagents bypass the platform), ListAgents /
+# SendMessage (reach the operator's OTHER Claude sessions), DesignSync / Artifact* / Workflow / Skill / Cron* /
+# Monitor / PushNotification / ScheduleWakeup / worktrees / ToolSearch.
+CLAUDE_BUILTIN_TOOLS: tuple[str, ...] = (
+    "Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch",
+    "TaskOutput", "TaskStop", "BashOutput", "KillShell", "TodoWrite",
+)
+# Backstop deny list (also refused by the PreToolUse hook): built-ins seen in the CLI's default set that a
+# sonata agent must never have, should the base-set option ever be ignored.
+CLAUDE_DENIED_BUILTINS: tuple[str, ...] = (
+    "ListAgents", "SendMessage", "SendUserMessage", "DesignSync", "PowerShell", "Artifact", "ArtifactComments",
+    "ArtifactData", "Workflow", "Skill", "CronCreate", "CronDelete", "CronList", "Monitor", "PushNotification",
+    "ScheduleWakeup", "EnterWorktree", "ExitWorktree", "RemoteTrigger", "TeamCreate", "TeamDelete", "ToolSearch",
+    "McpTaskCheck", "ReportFindings", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "SlashCommand",
+)
+
+
+def _builtin_tools(role_def: Role, pentest_id: str | None) -> list[str]:
+    """The explicit built-in base set for this agent: CLAUDE_BUILTIN_TOOLS minus everything disallowed for it."""
+    deny = set(_disallowed_tools(role_def, pentest_id))
+    for tool_, companions in _COMPANIONS.items():  # a role without Edit must not keep MultiEdit, etc.
+        if tool_ in deny:
+            deny.update(companions)
+    return [t for t in CLAUDE_BUILTIN_TOOLS if t not in deny]
+
+
+# A denied tool takes its companions with it (no_tools lists the primary name only).
+_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "Edit": ("MultiEdit",), "Write": ("MultiEdit", "NotebookEdit"),
+    "Bash": ("TaskOutput", "TaskStop", "BashOutput", "KillShell"),
+}
+
+
+def _disallowed_tools(role_def: Role, pentest_id: str | None) -> list[str]:
+    """The role's structural no_tools, the CLI's built-in subagent tools (NATIVE_SUBAGENT_TOOLS), the backstop
+    CLAUDE_DENIED_BUILTINS, plus Claude's built-in WebSearch when the pentest switched internet research off
+    (the platform's own research tools refuse in that case too)."""
+    out = list(role_def.no_tools or [])
+    out += [t for t in NATIVE_SUBAGENT_TOOLS if t not in out]
+    out += [t for t in CLAUDE_DENIED_BUILTINS if t not in out]
+    from . import research as _research  # lazy
+
+    if not _research.enabled_for(_pentest_doc(None, pentest_id)) and "WebSearch" not in out:
+        out.append("WebSearch")
+    return out
+
+
+# ---- CLAUDE_CODE_SUBPROCESS_ENV_SCRUB needs the CLI's own sandbox on Linux --------------------------------------
+# With the scrub ON the CLI wraps every Bash call in its sandbox (bubblewrap + socat on Linux); when those are
+# missing EVERY Bash call fails ("Sandbox is required but failed to initialize: socat not installed") — the
+# shell was unusable on Linux/WSL hosts. Set it only where it works; elsewhere sonata's own env quarantine
+# (envguard: provider/API credentials are moved out of os.environ before any agent starts) still applies and the
+# gate escalates environment dumps (cred-env-dump).
+SCRUB_INSTALL_HINT = "sudo apt-get install bubblewrap socat"
+_SCRUB_WARNED = False
+
+
+def subprocess_scrub_support(*, platform: str | None = None,
+                             which: Callable[[str], str | None] | None = None) -> tuple[bool, str]:
+    """(supported, why-not) for the Claude CLI's subprocess env scrub on THIS host. Linux needs bwrap + socat on
+    PATH; Windows and macOS need nothing extra."""
+    import shutil
+    import sys
+
+    plat = (platform or sys.platform).lower()
+    which = which or shutil.which
+    if plat.startswith("linux"):
+        missing = [b for b in ("bwrap", "socat") if not which(b)]
+        if missing:
+            return False, (f"the Claude CLI's shell sandbox needs {' and '.join(missing)} (not on PATH); install "
+                           f"with `{SCRUB_INSTALL_HINT}`")
+    return True, ""
+
+
+def _scrub_env() -> dict[str, str]:
+    global _SCRUB_WARNED
+    ok, why = subprocess_scrub_support()
+    if ok:
+        return {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+    if not _SCRUB_WARNED:
+        _SCRUB_WARNED = True
+        log.warning("Claude CLI subprocess env scrub disabled: %s. Shell commands still run without provider "
+                    "credentials in sonata's environment (envguard), but the Claude CLI's own credential may be "
+                    "visible to them.", why)
+    return {}
+
+
+def permission_approver(publish: Publish, session_id: str, pentest_id: str | None,
+                        tool: str) -> Callable[[str, dict], Awaitable[dict]]:
+    """The `approve(reason, input)` callback of an in-process tool that pauses for the operator (http_request,
+    raw_http_request): the SHARED permission path (live_agents.request_permission) — autonomy pre-decision, then a
+    REGISTERED pending request the live-sessions API lists (it used to publish an unregistered event only)."""
+    async def approve(reason: str, inp: dict) -> dict:
+        from . import live_agents  # lazy: live_agents imports this module
+        return await live_agents.request_permission(publish, session_id, pentest_id, tool, inp, reason)
+    return approve
 
 
 def build_options(
@@ -780,14 +1160,8 @@ def build_options(
     # ---- http_request: evidence-recording HTTP (app.agent_http), same approval gate as shell ----
     from . import agent_http as _ah  # lazy: agent_http imports this module
 
-    async def _approve_http(reason: str, inp: dict) -> dict:
-        request_id, fut = broker.create(session_id)
-        await publish({"kind": "permission_request", "session_id": session_id, "request_id": request_id,
-                       "tool": "http_request", "input": inp, "reason": reason})
-        await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
-        decision = await fut
-        await publish({"kind": "status", "session_id": session_id, "state": "running"})
-        return decision
+    # the shared path: autonomy pre-decision + PENDING_REQUESTS registration (listed by the live API)
+    _approve_http = permission_approver(publish, session_id, pentest_id, "http_request")
 
     @tool("http_request", _ah.DESCRIPTION, {"type": "object", "properties": _ah.PARAMS, "required": _ah.REQUIRED})
     async def http_request_tool(args: dict[str, Any]) -> dict[str, Any]:
@@ -800,14 +1174,7 @@ def build_options(
     # ---- raw_http_request: low-level socket bytes (app.agent_raw_http) for smuggling / cache poisoning ----
     from . import agent_raw_http as _arh  # lazy: imports claude_adapter helpers
 
-    async def _approve_raw(reason: str, inp: dict) -> dict:
-        request_id, fut = broker.create(session_id)
-        await publish({"kind": "permission_request", "session_id": session_id, "request_id": request_id,
-                       "tool": "raw_http_request", "input": inp, "reason": reason})
-        await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
-        decision = await fut
-        await publish({"kind": "status", "session_id": session_id, "state": "running"})
-        return decision
+    _approve_raw = permission_approver(publish, session_id, pentest_id, "raw_http_request")
 
     @tool("raw_http_request", _arh.DESCRIPTION,
           {"type": "object", "properties": _arh.PARAMS, "required": _arh.REQUIRED})
@@ -890,6 +1257,10 @@ def build_options(
                                      publish=publish, exec_out=exec_out):
         tools.append(_xt)
         allowed.append(_xn)
+    from . import agent_research as _ares  # cve_lookup / web_search / fetch_page (public internet; role-gated)
+    for _rt, _rn in _ares.claude_tools(session_id=session_id, pentest_id=pentest_id, role_def=role_def):
+        tools.append(_rt)
+        allowed.append(_rn)
     from . import agent_subagent as _asub  # spawn_subagent helper (every acting role + the overseer)
     for _st, _sn in _asub.claude_tools(session_id=session_id, pentest_id=pentest_id, role_def=role_def,
                                        kind="overseer" if overseer_controls is not None else None):
@@ -971,6 +1342,8 @@ def build_options(
     if extra_allowed:
         allowed.extend(extra_allowed)
 
+    _builtins = frozenset(_builtin_tools(role_def, pentest_id))
+
     # ---- PreToolUse hook: selective escalation gate ----
     async def pre_tool(input_data: dict, tool_use_id: str | None, context: Any) -> dict:
         tool_name = input_data.get("tool_name", "")
@@ -981,11 +1354,36 @@ def build_options(
             # MCP calls are sanctioned by the operator configuring + attaching the server, so allow them
             # (the escalation gate below still covers native shell/file heavy commands).
             return _ALLOW
+        if tool_name not in _builtins and tool_name not in NATIVE_SUBAGENT_TOOLS:
+            # belt and braces: a built-in outside the explicit base set (a new CLI tool, ListAgents/SendMessage…)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": (
+                                               f"REFUSED: the built-in tool {tool_name} is not available to sonata "
+                                               "agents. Use your shell, file and mcp__hitl__* tools.")}}
+        if tool_name in NATIVE_SUBAGENT_TOOLS:  # belt and braces: also in disallowed_tools
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": (
+                                               "REFUSED: the built-in subagent tool is not available here. Hand "
+                                               "work on with the spawn_agent tool (pipeline roles: validator, "
+                                               "reporter, ...) or spawn_subagent (a short helper job).")}}
         # The SDK's Bash tool runs in this host's resolved shell (Git Bash on Windows) — classify with it.
         _shell = _operator_shell.shell_kind() if tool_name == "Bash" else None
-        reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id,
-                                    shell=_operator_shell.classify_shell_arg(_shell) if _shell else None)
-        if not reason or session_id in _AUTO_APPROVE:
+        from . import sandbox as _sbx
+        _boxed = tool_name == "Bash" and _sbx.sandboxed_session(session_id)
+        hard = hard_deny_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd, sandboxed=_boxed)
+        if hard:  # never asked, never auto-approved (not even in _AUTO_APPROVE sessions)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": f"REFUSED: {hard}"}}
+        # Full-control Docker sandbox: this session's CLI (and so its Bash tool) runs as root INSIDE the
+        # disposable container — registered by live_agents when the sandboxed transport was built, never
+        # inferred from the tool input. In-container-only policy clauses are then relaxed (app.full_control);
+        # scope / self-guard / host-credential gates are not. The container's shell is bash.
+        _in_box = tool_name == "Bash" and _sbx.full_control_session(session_id)
+        reason = _escalation_reason(tool_name, tool_input, pentest_id=pentest_id, cwd=cwd,
+                                    shell=("bash" if _in_box else
+                                           _operator_shell.classify_shell_arg(_shell) if _shell else None),
+                                    in_container=_in_box, sandboxed=_boxed)
+        if not reason or (session_id in _AUTO_APPROVE and not host_protected_reason(reason)):
             # Explicit allow (not `{}`): agents run whatever they need freely; we escalate ONLY on
             # sudo/admin/destructive. Returning `{}` would defer to the CLI's own heuristics, which
             # intermittently prompt on benign file-writing commands. NB: this also waives the CLI's
@@ -1050,18 +1448,24 @@ def build_options(
         permission_mode="default",
         setting_sources=[],  # hermetic: don't inherit the user's allow-rules / CLAUDE.md
         mcp_servers=mcp_servers,
+        tools=sorted(_builtins),  # the explicit built-in base set: unknown / future CLI built-ins are off
         allowed_tools=allowed,
         **({"resume": resume} if resume else {}),  # CONTINUE a prior SDK session in-place
         **({"effort": effort} if effort else {}),  # reasoning effort — sent only when set
 
-        disallowed_tools=role_def.no_tools,  # e.g. researcher = no Bash/Write (static-only, structural)
+        disallowed_tools=_disallowed_tools(role_def, pentest_id),  # role no_tools (+ WebSearch if research is off)
         hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[pre_tool])],
                "PostToolUse": [HookMatcher(matcher=None, hooks=[post_tool])]},
         max_turns=max_turns if (isinstance(max_turns, int) and max_turns > 0) else None,
         # Load the pipeline tools (mcp__hitl__*) up front. With the CLI's deferred tool search on, every agent
         # first spends turns on `ToolSearch select:mcp__hitl__record_data` before it can record or spawn
         # anything.
+        # The SDK overlays os.environ (already quarantined by envguard) with this: add back ONLY the Claude
+        # CLI's own credential (if the operator authenticates with one), and have the CLI scrub Anthropic /
+        # cloud credentials from the environment of every shell / hook it spawns.
         env={
+            **_envguard.runtime_auth("claude"),
+            **_scrub_env(),  # only where the CLI's sandbox can start (bwrap + socat on Linux)
             "ENABLE_TOOL_SEARCH": "false",
             # Point the SDK's Bash tool at the SAME Git Bash the shared resolver picked, so the Claude runtime
             # and the own-loop agree on the shell. Only when the resolved kind is git-bash — the SDK

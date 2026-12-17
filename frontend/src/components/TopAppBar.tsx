@@ -32,6 +32,7 @@ export function TopAppBar({
     blackboard: "Blackboard",
     vulns: "Vulnerabilities",
     loot: "Loot",
+    traffic: "Traffic",
     report: "Report",
     solution: "Solution",
     tree: "Agent map",

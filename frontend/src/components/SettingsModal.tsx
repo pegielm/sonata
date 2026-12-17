@@ -19,7 +19,8 @@ import {
   type ThemeOverrides,
 } from "../theme";
 import type { AppSettings, McpServer, McpTestResult, PipelinePreset, Provider } from "../types";
-import { setDefaultShell, shellInfos, shellLabel, shellSelection, shellsPayload, toggleShell, type ShellSelection } from "../shells";
+import { AgentShells } from "./AgentShells";
+import { claudeTokenError, claudeTokenPatch } from "../claudeToken";
 import { autoWindowLines, parseContextWindow, readContextWindow } from "../contextWindow";
 import { THINKING_OPTIONS, acceptsReasoning, effortLabel, effortLevels, thinkingFrom, thinkingValue, type Thinking } from "../reasoning";
 import {
@@ -34,11 +35,21 @@ import {
   testMcpServer,
   updatePreset,
   deletePreset,
+  testNotification,
 } from "../ws";
 import { Icon } from "./icons";
 import { Badge, Button, EmptyState, IconButton, ModalHeader } from "./ui/Primitives";
 import { LessonsPanel } from "./LessonsPanel";
+import {
+  SEARCH_PROVIDERS, cacheTtlError, providerWarning, researchFormFrom, researchPatch, searxngUrlError,
+  type ResearchForm, type ResearchSecret,
+} from "../researchSettings";
 import { parsePriceRows, priceRows, type PriceRow } from "./pipeline";
+import {
+  NOTIFY_EVENTS, NOTIFY_FORMATS, NOTIFY_SEVERITIES, delayError, missingUrl, notifyFormFrom, notifyPatch,
+  webhookUrlError, type NotifyForm,
+} from "../notifySettings";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 // ---- provider add-form metadata (moved verbatim from the old SettingsPanel) ----
 type KindMeta = {
@@ -86,13 +97,16 @@ const TABS = [
   { id: "display", label: "Display", icon: "eye" },
   { id: "context", label: "Context", icon: "sliders" },
   { id: "lessons", label: "Lessons", icon: "document" },
+  { id: "notifications", label: "Notifications", icon: "send" },
+  { id: "research", label: "Research", icon: "search" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
+  const overlayRef = useEscapeClose(onClose);
   const [tab, setTab] = useState<TabId>("connections");
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div
         className="modal settings-modal"
         role="dialog"
@@ -123,6 +137,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             {tab === "display" && <DisplayTab />}
             {tab === "context" && <ContextTab />}
             {tab === "lessons" && <LessonsPanel />}
+            {tab === "notifications" && <NotificationsTab />}
+            {tab === "research" && <ResearchTab />}
           </div>
         </div>
       </div>
@@ -172,71 +188,6 @@ function ModelList({ models }: { models?: string | null }) {
         </div>
       )}
     </div>
-  );
-}
-
-/** Which shells own-loop agents may run commands in, and which is the default. Saved at once. */
-function AgentShells({ settings }: { settings: AppSettings }) {
-  const infos = shellInfos(settings);
-  const selection = shellSelection(settings, infos);
-  const uid = useId();
-  const save = (next: ShellSelection) => void saveSettings({ agent_shells: shellsPayload(next) });
-  // In Auto the backend decides; it reports what that resolves to.
-  const resolved = Array.isArray(settings.enabled_shells) ? settings.enabled_shells : null;
-  const defaultKind = selection.auto ? settings.shell_default ?? null : selection.enabled[0] ?? null;
-  return (
-    <fieldset className="modal-option shells">
-      <legend className="shells-title">Agent shells</legend>
-      <p className="modal-help">
-        Agents choose a shell per command from the enabled ones; each is checked by its own safety rules; inside
-        the Docker sandbox only the container shell is used.
-      </p>
-      <label className="ts-check">
-        <input
-          type="checkbox"
-          checked={selection.auto}
-          onChange={(e) => save(e.target.checked ? { auto: true, enabled: [] } : { auto: false, enabled: infos.filter((i) => i.available).map((i) => i.kind) })}
-        />
-        Auto: use every shell that is available
-      </label>
-      <ul className="shells-list">
-        {infos.map((info) => {
-          const on = selection.auto ? (resolved ? resolved.includes(info.kind) : info.available) : selection.enabled.includes(info.kind);
-          const detail = info.available
-            ? [info.path, info.python ? `Python: ${info.python}` : "", info.workspacePathExample ? `Workspace: ${info.workspacePathExample}` : ""].filter(Boolean).join(" · ")
-            : info.reason ?? "Not available";
-          return (
-            <li key={info.kind} className={info.available ? undefined : "unavailable"}>
-              <label className="ts-check" title={detail || undefined}>
-                <input
-                  type="checkbox"
-                  checked={on}
-                  disabled={!info.available}
-                  onChange={(e) => save(toggleShell(selection, info.kind, e.target.checked, infos))}
-                />
-                {shellLabel(info.kind)}
-              </label>
-              <span className="shells-detail mono" title={detail || undefined}>{detail}</span>
-              <label className="shells-default" title="Used when the agent does not ask for a particular shell">
-                <input
-                  type="radio"
-                  name={`${uid}-default`}
-                  checked={defaultKind === info.kind}
-                  disabled={!info.available}
-                  onChange={() => save(setDefaultShell(selection, info.kind, infos))}
-                />
-                Default
-              </label>
-            </li>
-          );
-        })}
-      </ul>
-      {selection.auto && (
-        <p className="modal-help">
-          In Auto the backend picks the default shell{settings.shell_default ? ` (now ${shellLabel(settings.shell_default)})` : ""}.
-        </p>
-      )}
-    </fieldset>
   );
 }
 
@@ -478,6 +429,8 @@ function ConnectionsTab() {
           </div>
         );
       })}
+
+      <ClaudeTokenSection />
 
       <div className="prov-add">
         <div className="field">
@@ -1245,6 +1198,313 @@ function PriceTable({ prices }: { prices?: Record<string, { in: number; out: num
           <Button variant="primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save prices"}</Button>
         </div>
       )}
+    </>
+  );
+}
+
+/** Operator webhook (backend/app/notify.py). Edits stay local until saved; the stored URL is never shown. */
+function NotificationsTab() {
+  const { settings } = useConfig();
+  const stored = settings.notify ?? null;
+  return <NotificationsForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function NotificationsForm({ stored }: { stored: AppSettings["notify"] }) {
+  const [form, setForm] = useState<NotifyForm>(() => notifyFormFrom(stored));
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const uid = useId();
+  const urlError = webhookUrlError(form.url);
+  const delayErr = delayError(form.delay);
+  const noUrl = missingUrl(form, stored);
+
+  function edit(patch: Partial<NotifyForm>) {
+    setForm((cur) => ({ ...cur, ...patch }));
+    setDirty(true);
+  }
+  function toggleEvent(ev: NotifyForm["events"][number], on: boolean) {
+    edit({ events: on ? [...form.events.filter((e) => e !== ev), ev] : form.events.filter((e) => e !== ev) });
+  }
+  async function save() {
+    const patch = notifyPatch(form);
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ notify: patch }); // the saved settings re-key this form, resetting it
+    setSaving(false);
+    if (ok) {
+      setDirty(false);
+      toast("Notification settings saved", "success");
+    }
+  }
+  async function sendTest() {
+    setTesting(true);
+    const res = await testNotification();
+    setTesting(false);
+    if (res.ok) toast(`Test sent (HTTP ${res.status ?? "ok"}).`, "success");
+    else toast(`Test not delivered: ${res.error ?? (res.status ? `HTTP ${res.status}` : "unknown error")}.`, "error", 7000);
+  }
+
+  return (
+    <>
+      <SectionHead title="Notifications" />
+      <p className="modal-help">
+        Posts a short message to one webhook when an unattended run needs you: a serious finding, or an approval or
+        question that nobody has answered. Only the pentest name, the finding title, severity and id, or the agent
+        name and tool leave this machine; never commands, request bodies, questions or loot.
+      </p>
+      <label className="ts-check">
+        <input type="checkbox" checked={form.enabled} onChange={(e) => edit({ enabled: e.target.checked })} />
+        Send notifications
+      </label>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-url`}>Webhook URL</label>
+        <input
+          id={`${uid}-url`}
+          className="ui-input mono nt-url"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={form.url}
+          disabled={form.clearUrl}
+          placeholder={stored?.url_set ? `Stored: ${stored.url_hint || "set"} (type to replace)` : "https://hooks.example.com/…"}
+          aria-invalid={!!urlError}
+          onChange={(e) => edit({ url: e.target.value })}
+        />
+        {urlError
+          ? <span className="ui-field-hint error" role="alert">{urlError}</span>
+          : <p className="modal-help">Stored encrypted. Most chat webhooks carry their token in the URL, so treat it as a secret.</p>}
+        {stored?.url_set && (
+          <label className="ts-check">
+            <input type="checkbox" checked={form.clearUrl} onChange={(e) => edit({ clearUrl: e.target.checked, url: "" })} />
+            Remove the stored URL
+          </label>
+        )}
+      </div>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-format`}>Format</label>
+        <select id={`${uid}-format`} className="ui-input" value={form.format} onChange={(e) => edit({ format: e.target.value as NotifyForm["format"] })}>
+          {NOTIFY_FORMATS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+        </select>
+      </div>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-sev`}>Minimum finding severity</label>
+        <select id={`${uid}-sev`} className="ui-input" value={form.minSeverity} onChange={(e) => edit({ minSeverity: e.target.value as NotifyForm["minSeverity"] })}>
+          {NOTIFY_SEVERITIES.map((sv) => <option key={sv} value={sv}>{sv}</option>)}
+        </select>
+      </div>
+      <fieldset className="modal-option nt-events">
+        <legend>Notify on</legend>
+        {NOTIFY_EVENTS.map((ev) => (
+          <label key={ev.value} className="ts-check" title={ev.hint}>
+            <input type="checkbox" checked={form.events.includes(ev.value)} onChange={(e) => toggleEvent(ev.value, e.target.checked)} />
+            {ev.label}
+          </label>
+        ))}
+      </fieldset>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-delay`}>Waiting delay (seconds)</label>
+        <input id={`${uid}-delay`} className="ui-input nt-delay" inputMode="numeric" value={form.delay}
+          aria-invalid={!!delayErr} onChange={(e) => edit({ delay: e.target.value })} />
+        {delayErr
+          ? <span className="ui-field-hint error" role="alert">{delayErr}</span>
+          : <p className="modal-help">An approval or question notifies only if it is still waiting after this long, so requests the autonomy policy decides never notify.</p>}
+      </div>
+      {noUrl && <span className="ui-field-hint error" role="note">Add a webhook URL, or nothing will be sent.</span>}
+      <div className="modal-form-actions">
+        <Button icon="send" disabled={testing || dirty || !stored?.url_set} onClick={() => void sendTest()}
+          title={dirty ? "Save first" : !stored?.url_set ? "Save a webhook URL first" : "Send one test message now"}>
+          {testing ? "Sending…" : "Send test"}
+        </Button>
+        {dirty && <Button onClick={() => { setForm(notifyFormFrom(stored)); setDirty(false); }} disabled={saving}>Discard</Button>}
+        <Button variant="primary" disabled={!dirty || saving || !!urlError || !!delayErr} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+const TOKEN_SOURCE_TEXT: Record<string, string> = {
+  env: "the CLAUDE_CODE_OAUTH_TOKEN environment variable (it takes precedence over a stored token)",
+  settings: "the token stored here",
+  file: "the file named by SONATA_CLAUDE_TOKEN_FILE",
+};
+
+/** The long-lived Claude token for Docker workers (backend/app/claude_auth.py). Write-only: the stored token is
+ * never shown, only whether one is set. Re-keyed on the stored state, so a save resets the form. */
+function ClaudeTokenSection() {
+  const { settings } = useConfig();
+  const stored = settings.claude ?? null;
+  return <ClaudeTokenForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function ClaudeTokenForm({ stored }: { stored: AppSettings["claude"] }) {
+  const uid = useId();
+  const [value, setValue] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const error = claudeTokenError(value);
+  const patch = claudeTokenPatch(value, remove);
+  const isSet = !!stored?.oauth_token_set;
+
+  async function save() {
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ claude: patch });
+    setSaving(false);
+    if (ok) toast(remove ? "Claude token removed" : "Claude token saved", "success");
+  }
+
+  return (
+    <div className="prov-add">
+      <div className="field">
+        <label htmlFor={`${uid}-claude-token`}>Claude long-lived token (for Docker workers)</label>
+        <input
+          id={`${uid}-claude-token`}
+          className="mono"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          disabled={remove}
+          placeholder={isSet ? "Stored (type to replace)" : "Paste the output of claude setup-token"}
+          aria-invalid={!!error}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        {error ? (
+          <span className="ui-field-hint error" role="alert">{error}</span>
+        ) : (
+          <span className="field-hint">
+            Claude workers in the Docker sandbox use this instead of your Claude login, which is no longer mounted
+            into containers (refreshing it there logs you out here). Create one with <code>claude setup-token</code>.
+            Stored encrypted; agents inside the container can read it. Host runs keep using your normal login.
+          </span>
+        )}
+        {stored?.token_source && (
+          <span className="field-hint" role="status">Docker workers use {TOKEN_SOURCE_TEXT[stored.token_source] ?? stored.token_source}.</span>
+        )}
+        {!stored?.token_source && stored?.api_key_set && (
+          <span className="field-hint" role="status">Docker workers use your Anthropic API key.</span>
+        )}
+        {stored?.token_file_warning && (
+          <span className="ui-field-hint error" role="alert">{stored.token_file_warning}</span>
+        )}
+        {isSet && (
+          <label className="ts-check">
+            <input type="checkbox" checked={remove} onChange={(e) => { setRemove(e.target.checked); setValue(""); }} />
+            Remove the stored token
+          </label>
+        )}
+      </div>
+      <div className="modal-form-actions">
+        <Button variant="primary" disabled={!patch || saving} onClick={() => void save()}>
+          {saving ? "Saving…" : remove ? "Remove token" : "Save token"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Internet research tools (backend/app/research.py). Edits stay local until saved; stored keys are never shown. */
+function ResearchTab() {
+  const { settings } = useConfig();
+  const stored = settings.research ?? null;
+  return <ResearchSettingsForm key={JSON.stringify(stored ?? {})} stored={stored} />;
+}
+
+function ResearchSettingsForm({ stored }: { stored: AppSettings["research"] }) {
+  const [form, setForm] = useState<ResearchForm>(() => researchFormFrom(stored));
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const uid = useId();
+  const urlError = searxngUrlError(form.searxngUrl);
+  const ttlError = cacheTtlError(form.cacheTtl);
+  const warning = providerWarning(form, stored);
+
+  function edit(patch: Partial<ResearchForm>) {
+    setForm((cur) => ({ ...cur, ...patch }));
+    setDirty(true);
+  }
+  function setClear(key: ResearchSecret, on: boolean) {
+    edit({ clear: { ...form.clear, [key]: on }, [key]: "" } as Partial<ResearchForm>);
+  }
+  async function save() {
+    const patch = researchPatch(form);
+    if (!patch) return;
+    setSaving(true);
+    const ok = await saveSettings({ research: patch }); // the saved settings re-key this form, resetting it
+    setSaving(false);
+    if (ok) {
+      setDirty(false);
+      toast("Research settings saved", "success");
+    }
+  }
+  function secretField(key: ResearchSecret, label: string, isSet: boolean, placeholder: string, help: string, error?: string | null) {
+    return (
+      <div className="modal-option">
+        <label htmlFor={`${uid}-${key}`}>{label}</label>
+        <input
+          id={`${uid}-${key}`}
+          className="ui-input mono nt-url"
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          value={form[key]}
+          disabled={form.clear[key]}
+          placeholder={isSet ? "Stored (type to replace)" : placeholder}
+          aria-invalid={!!error}
+          onChange={(e) => edit({ [key]: e.target.value } as Partial<ResearchForm>)}
+        />
+        {error ? <span className="ui-field-hint error" role="alert">{error}</span> : <p className="modal-help">{help}</p>}
+        {isSet && (
+          <label className="ts-check">
+            <input type="checkbox" checked={form.clear[key]} onChange={(e) => setClear(key, e.target.checked)} />
+            Remove the stored value
+          </label>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <SectionHead title="Research" />
+      <p className="modal-help">
+        Agents can look up CVEs (NVD and the CISA known-exploited catalog), search the web and read public pages.
+        These requests go to the public internet, never to a target: in-scope hosts and private or internal
+        addresses are refused. Queries leave this machine exactly as the agent typed them; a query naming a
+        target or containing loot is refused. Each pentest can switch research off under Autonomy.
+      </p>
+      <div className="modal-option">
+        <label htmlFor={`${uid}-provider`}>Search provider</label>
+        <select id={`${uid}-provider`} className="ui-input" value={form.provider}
+          onChange={(e) => edit({ provider: e.target.value as ResearchForm["provider"] })}>
+          {SEARCH_PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+        <p className="modal-help">{SEARCH_PROVIDERS.find((p) => p.value === form.provider)?.hint}</p>
+      </div>
+      {form.provider === "brave" && secretField("braveKey", "Brave Search API key", !!stored?.brave_api_key_set,
+        "BSA…", "Stored encrypted and sent only to Brave Search.")}
+      {form.provider === "searxng" && secretField("searxngUrl", "SearXNG URL", !!stored?.searxng_url_set,
+        stored?.searxng_url_hint || "http://localhost:8888", "Stored encrypted. The instance must allow format=json.", urlError)}
+      {secretField("nvdKey", "NVD API key (optional)", !!stored?.nvd_api_key_set, "Optional",
+        "Raises NVD's rate limit from 5 to 50 requests per 30 seconds. Stored encrypted and sent only to NVD.")}
+      <div className="modal-option">
+        <label htmlFor={`${uid}-ttl`}>CVE cache (hours)</label>
+        <input id={`${uid}-ttl`} className="ui-input nt-delay" inputMode="decimal" value={form.cacheTtl}
+          aria-invalid={!!ttlError} onChange={(e) => edit({ cacheTtl: e.target.value })} />
+        {ttlError
+          ? <span className="ui-field-hint error" role="alert">{ttlError}</span>
+          : <p className="modal-help">CVE answers are kept locally this long, so repeat lookups need no network. 0 turns the cache off.</p>}
+      </div>
+      {warning && <span className="ui-field-hint error" role="note">{warning}</span>}
+      <div className="modal-form-actions">
+        {dirty && <Button onClick={() => { setForm(researchFormFrom(stored)); setDirty(false); }} disabled={saving}>Discard</Button>}
+        <Button variant="primary" disabled={!dirty || saving || !!urlError || !!ttlError} onClick={() => void save()}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
     </>
   );
 }

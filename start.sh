@@ -5,6 +5,7 @@
 #   ./start.sh --dev [PORT]      development: backend on PORT + Vite dev server (hot reload) on :5173
 #   ./start.sh --host 0.0.0.0    bind wider than loopback (set SONATA_TOKEN first — see README, "Security model")
 #   ./start.sh --open            also open the UI in your browser
+#   SONATA_VENV=~/.venvs/sonata ./start.sh   use a virtualenv outside the checkout
 #
 # Without --dev, a missing frontend/dist means API only; run ./install.sh (or `npm run build`) to get the UI.
 # Run ./install.sh once first.
@@ -34,7 +35,8 @@ done
 case "$PORT" in *[!0-9]*|"") echo "[!] invalid port: $PORT" >&2; exit 64 ;; esac
 
 SONATA=""
-for cand in "$ROOT/backend/.venv/bin/sonata" "$ROOT/backend/.venv/Scripts/sonata.exe"; do
+# $SONATA_VENV: a virtualenv outside the checkout (e.g. a Linux venv in WSL for a checkout on /mnt/c).
+for cand in ${SONATA_VENV:+"$SONATA_VENV/bin/sonata"} "$ROOT/backend/.venv/bin/sonata" "$ROOT/backend/.venv/Scripts/sonata.exe"; do
   if [ -x "$cand" ]; then SONATA="$cand"; break; fi
 done
 if [ -z "$SONATA" ]; then
@@ -65,7 +67,7 @@ elif [ -f "$ROOT/frontend/dist/index.html" ]; then
 else
   echo "sonata: http://127.0.0.1:$PORT  (API only — no frontend/dist; run ./install.sh or use --dev)"
 fi
-echo "Ctrl-C stops it."
+echo "Sign in with the URL sonata prints below (a per-run token). Ctrl-C stops it."
 
 # One line, "PID PORT MODE" (same format as start.bat). `exec` keeps this shell's pid, so the file is
 # accurate and Ctrl-C reaches sonata directly (which also shuts down the Vite child it started).

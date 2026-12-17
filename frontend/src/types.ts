@@ -51,6 +51,7 @@ export interface AgentEvent {
   full_len?: number | null;
   full_ref?: string | null;
   rule_id?: string | null; // "permission_request" / "auto_approved": the policy rule that fired
+  allowlistable?: boolean; // "permission_request": the backend would accept "always allow" for it
   rule?: string | null;
   created_at?: number | null;
   idle_s?: number | null; // "pipeline_idle"
@@ -295,6 +296,7 @@ export interface PendingApproval {
   input?: Record<string, unknown> | null;
   reason?: string;
   rule_id?: string | null; // the policy rule that asked for approval
+  allowlistable?: boolean; // false: never pre-approvable (destructive / host-protected / scope rules)
   rule?: string | null; // its human-readable description
   created_at?: number | null; // epoch seconds
   shell?: string | null; // the shell the command would run in
@@ -352,6 +354,7 @@ export type ViewId =
   | "data"
   | "blackboard"
   | "loot"
+  | "traffic"
   | "report"
   | "solution"
   | "tree"
@@ -428,6 +431,39 @@ export interface AppSettings {
   }> | null;
   shell_default?: string | null; // the shell in effect as the default (resolved by the backend)
   enabled_shells?: string[] | null; // the shells in effect (resolved: what "auto" expands to)
+  notify?: NotifySettings | null; // operator webhook (backend/app/notify.py); the URL itself is never returned
+  research?: ResearchSettings | null; // research tools (backend/app/research.py); keys are never returned
+  claude?: ClaudeSettings | null; // Docker-worker auth (backend/app/claude_auth.py); the token is never returned
+}
+
+/** GET /api/settings `claude`: whether a long-lived token for Docker workers is stored (never the token). */
+export interface ClaudeSettings {
+  oauth_token_set: boolean; // a token is stored in sonata's secret store
+  token_source?: "env" | "settings" | "file" | null; // where the token Docker workers would use comes from
+  api_key_set?: boolean; // an Anthropic API key is configured instead
+  token_file_warning?: string | null; // SONATA_CLAUDE_TOKEN_FILE missing / readable by other users
+}
+
+export type SearchProvider = "duckduckgo" | "brave" | "searxng";
+export interface ResearchSettings {
+  search_provider: SearchProvider;
+  cache_ttl_h: number; // CVE lookups are cached locally this many hours (0 = no cache)
+  brave_api_key_set: boolean;
+  nvd_api_key_set: boolean;
+  searxng_url_set: boolean;
+  searxng_url_hint: string; // scheme://host/… of the stored SearXNG URL ("" when none)
+}
+
+export type NotifyEvent = "finding" | "validated" | "approval" | "question";
+export type NotifyFormat = "json" | "slack" | "discord";
+export interface NotifySettings {
+  enabled: boolean;
+  format: NotifyFormat;
+  min_severity: "info" | "low" | "medium" | "high" | "critical";
+  events: NotifyEvent[];
+  delay_s: number; // an approval / question notifies only if still waiting after this many seconds
+  url_set: boolean;
+  url_hint: string; // scheme://host/… of the stored URL ("" when none)
 }
 
 // An agent runtime (the "provider": Claude Code | Copilot CLI | …) with its live-fetched model list.
@@ -559,10 +595,13 @@ export interface Pentest {
   auto_launch_cap?: number | null; // max watchdog auto-launches (reporter / gap-fill); null = 6
   sandbox_strict?: boolean | null; // refuse to launch workers that cannot run in the container
   sandbox_readonly_root?: boolean | null; // read-only container root + tmpfs (null = server default, off)
+  sandbox_full_control?: boolean | null; // Docker only: agents run as root in the container, may install tools
   allowed_rule_ids?: string[] | null; // approval rules the operator always allows in this pentest
   max_validators_per_parent?: number | null; // validators one researcher may start (default 2)
   max_validations_per_finding?: number | null; // validation attempts per finding (default 2)
   max_agents_per_role?: Record<string, number> | null; // optional cap of live agents per role
+  noise_profile?: NoiseProfile | null; // target pacing for sonata's HTTP tools + shell rate flags (null = off)
+  allow_internet_research?: boolean | null; // cve_lookup / web_search / fetch_page (public internet); null = on
   // Orchestrator mode (backend/app/orchestrator.py): a coordinating agent decides every spawn proposal.
   orchestrator_mode?: boolean | null;
   orchestrator_decision_timeout_s?: number | null; // seconds before an undecided proposal proceeds; 0 = never
@@ -757,6 +796,34 @@ export interface AutonomyLogEntry {
   false_positive_guard?: string | null; // for an approval: which rule cleared it (audit trail)
 }
 
+// ---- Isolation choices (GET /api/sandbox/backends) ----
+export interface SandboxBackend {
+  id: "off" | "docker";
+  label: string;
+  available: boolean;
+  reason: string;
+}
+export type IsolationLevel = "gvisor" | "rootless" | "userns" | "standard" | "unknown";
+export interface SandboxIsolation {
+  level: IsolationLevel; // the engine's own level
+  full_control_level: IsolationLevel; // what a full-control container gets (gVisor is picked automatically)
+  label: string;
+  runtime?: string; // the OCI runtime a full-control container uses ("" = engine default)
+  runtimes?: string[];
+  warning?: string; // set for the standard (rootful runc) level
+}
+export interface SandboxBackends {
+  host_os: string; // "windows" | "linux" | "macos" | …: on Windows the Host choice offers the agent shells (WSL)
+  container_cli?: string;
+  backends: SandboxBackend[];
+  isolation?: SandboxIsolation; // absent on an older backend
+  // How sandboxed Claude workers authenticate (never the token itself); absent on an older backend.
+  claude_token_set?: boolean;
+  claude_api_key_set?: boolean;
+  claude_token_source?: "env" | "settings" | "file" | null;
+  claude_mount_opt_in?: boolean;
+}
+
 // ---- Sandbox status (GET /api/pentests/{pid}/sandbox) ----
 export interface SandboxStatus {
   mode?: string | null;
@@ -793,3 +860,6 @@ export interface RetestResult {
   launched: { id: string; name?: string | null; role?: string | null; finding_id: string }[];
   skipped: { finding_id: string; reason: string }[];
 }
+
+/** Target pacing profile (backend/app/pacing.py). "off" sends at full speed. */
+export type NoiseProfile = "off" | "quiet" | "balanced" | "aggressive";

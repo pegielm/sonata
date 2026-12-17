@@ -48,6 +48,9 @@ class PentestBody(BaseModel):
     sandbox_strict: bool = Field(default=False, description="Refuse (not host-fallback) workers that can't be "
                                  "containerized.")
     sandbox_readonly_root: bool | None = Field(default=None, description="Read-only container root + tmpfs.")
+    sandbox_full_control: bool = Field(default=False, description="Docker only, LOWERS safety: agents run as "
+                                       "root inside the container and may install tools; in-container commands "
+                                       "are auto-approved (scope / self-guard / host-credential gates stay).")
     target_start_cmd: str | None = Field(default=None, description="Managed target: foreground start command.")
     target_stop_cmd: str | None = Field(default=None, description="Managed target: stop command (optional).")
     target_cwd: str | None = Field(default=None, description="Working dir for the start command.")
@@ -77,6 +80,12 @@ class PentestBody(BaseModel):
     token_budget: int | None = Field(default=None, description="Total in+out token budget for the run.")
     agent_token_budget: int | None = Field(default=None, description="Per-agent token budget.")
     time_budget_min: float | None = Field(default=None, description="Wall-clock budget (minutes).")
+    reserve_pct: float | None = Field(default=None, description="Percent of the token/time budget kept for "
+                                      "validators + the reporter (default 15): past (100-N)% no new research "
+                                      "agents start.")
+    reporter_reserve_tokens: int | None = Field(default=None, description="Tokens the reporter may still spend "
+                                                "after the budget is exhausted, to write the final report "
+                                                "(default max(5% of token_budget, 40000); 0 disables).")
     autonomy: Literal["supervised", "assisted", "autonomous"] | None = Field(
         default="supervised", description="supervised (asks) | assisted | autonomous (self-answers).")
     standing_instructions: str | None = Field(default=None, description="Operator guidance used to answer "
@@ -91,6 +100,11 @@ class PentestBody(BaseModel):
                                         "(auto-approve requests escalated ONLY for these).")
     auto_answer_questions: bool | None = Field(default=None, description="Answer agents' ask_user questions "
                                                "automatically (None = on at the autonomous level only).")
+    noise_profile: Literal["off", "quiet", "balanced", "aggressive"] = Field(
+        default="off", description="Target pacing: off | quiet | balanced | aggressive (rate limit + back-off "
+        "for sonata's HTTP tools, rate flags in shell agents' prompts).")
+    allow_internet_research: bool = Field(default=True, description="Let agents use the public-internet research "
+                                          "tools (cve_lookup, web_search, fetch_page). Never contacts targets.")
     http_write_policy: Literal["ask", "in-scope", "always-ask"] | None = Field(
         default=None, description="Policy for POST/PUT/PATCH in assisted/autonomous.")
     watchdog: bool | None = Field(default=None, description="Nudge/auto-complete stalled stages (None = on "
@@ -109,6 +123,8 @@ class PentestBody(BaseModel):
                                                           "by the normal pipeline rule (0 = never proceed).")
     orchestrator_token_budget: int | None = Field(default=None, description="Separate token budget for the "
                                                   "orchestrator seat so coordination can't starve workers.")
+    orchestrator_model: str | None = Field(default=None, description="Model of the orchestrator seat when the "
+                                           "roster has no overseer seat (default: the roster's own model).")
     orchestrator_gates_helpers: bool = Field(default=False, description="Make spawn_subagent helpers go through "
                                              "the orchestrator as proposals too (default: helpers are tactical, "
                                              "not gated).")
@@ -215,6 +231,15 @@ class SettingsBody(BaseModel):
     # operator_shell: shells the agent run_shell tool may use, ordered (first = default). "auto" = the host's
     # resolved shell (+ PowerShell when powershell_tool is on).
     agent_shells: list[str] | None = None
+    # notify.py: operator webhook {enabled, url, format, min_severity, events, delay_s}. A missing / null url
+    # keeps the stored one, "" clears it. Validated in notify.merge_update (422 on a bad value).
+    notify: dict | None = None
+    # research.py: {search_provider, brave_api_key, searxng_url, nvd_api_key, cache_ttl_h}. A missing / null key
+    # or URL keeps the stored one, "" clears it. Validated in research.merge_update (422 on a bad value).
+    research: dict | None = None
+    # claude_auth.py: {oauth_token} — the long-lived `claude setup-token` token for Docker workers. Write-only:
+    # a missing / null token keeps the stored one, "" removes it. Validated in claude_auth.merge_update.
+    claude: dict | None = None
 
     @field_validator("agent_shells")
     @classmethod
@@ -300,6 +325,16 @@ class DataBody(BaseModel):
     location: str | None = None
     tags: list[str] | None = None
     status: str | None = None
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, v: str) -> str:
+        from .roles import DATA_KINDS  # lazy: roles imports a lot
+
+        k = (v or "note").strip().lower()
+        if k not in DATA_KINDS:
+            raise ValueError(f"unknown data kind {v!r} (one of: {', '.join(DATA_KINDS)})")
+        return k
 
 
 class AssistantBody(BaseModel):

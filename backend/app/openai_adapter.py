@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import email.utils
-import fnmatch
 import json
 import logging
 import os
@@ -36,7 +35,8 @@ from openai import AsyncOpenAI
 
 from . import tool_output as _to
 from . import workspace_tools as _wt
-from .claude_adapter import _AUTO_APPROVE, _SEVERITIES, _escalation_reason
+from .claude_adapter import (_AUTO_APPROVE, _SEVERITIES, _escalation_reason, _pentest_doc, hard_deny_reason,
+                             host_protected_reason)
 from . import agent_http
 from . import agent_target
 from . import agent_extra as _agent_extra  # browser + propose_lesson tools (shared registration)
@@ -59,6 +59,13 @@ from . import board
 from . import live_agents
 
 log = logging.getLogger("openai_adapter")
+
+
+class ModelRefusalError(RuntimeError):
+    """The provider's safety system refused the response (finish_reason content_filter / a structured refusal).
+    Never retried; classified as end_reason 'model_refusal' (live_agents.classify_error, refusal.py)."""
+
+
 Publish = Callable[[dict], Awaitable[None]]
 
 # Per-turn tool-round bound. By default an own-loop turn is UNCAPPED (parity with the Claude runtime, whose
@@ -94,19 +101,59 @@ _REPEAT_NUDGE = ("\n\n[orchestrator] You have made this identical call 3 times w
 
 # Environment variables NEVER handed to an agent's shell: provider/API credentials the backend itself holds.
 # A model that runs `env` (or a malicious target that tricks it into exfiltrating it) must not see them.
-# Matched case-insensitively with fnmatch; everything else (PATH, HOME, TEMP, proxies, locale, …) is kept.
-SCRUB_ENV_PATTERNS: tuple[str, ...] = (
-    "*_KEY", "*_TOKEN", "*_SECRET", "*PASSWORD*",
-    "ANTHROPIC_*", "OPENAI_*", "DEEPSEEK_*", "GEMINI_*",
-    "GITHUB_TOKEN", "GH_TOKEN", "AWS_*",
-)
+# The patterns and the scrubbing live in envguard.py (which also quarantines them out of os.environ).
+from .envguard import SCRUB_ENV_PATTERNS  # noqa: E402,F401 — re-exported (tests, sandbox)
 
 
 def scrub_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """A COPY of `env` (default: os.environ) minus every variable matching SCRUB_ENV_PATTERNS."""
-    src = dict(os.environ if env is None else env)
-    return {k: v for k, v in src.items()
-            if not any(fnmatch.fnmatchcase(k.upper(), p) for p in SCRUB_ENV_PATTERNS)}
+    """A COPY of `env` (default: os.environ) minus every variable matching SCRUB_ENV_PATTERNS (and
+    SONATA_TOKEN)."""
+    from . import envguard
+
+    return envguard.scrub(env)
+
+
+_WEB_FETCH_MAX_HOPS = 5
+_WEB_FETCH_UA = "sonata/0.1.0 (authorized testing)"
+
+
+async def fetch_checked(url: str, pentest: dict | None, *, approved_first: bool = False,
+                        transport: Any = None) -> tuple[Any, str | None]:
+    """The own-loop `web_fetch` GET with redirects followed BY HAND: every hop is checked before it is sent
+    (the backend itself is always refused; an undefined scope refuses loopback / link-local; a defined scope
+    must cover each redirect target). ``approved_first``: the operator approved the FIRST URL (out of scope),
+    so only the hard self check applies to it. Returns (response, None) or (None, error text)."""
+    from . import http_tool as _ht
+    from . import scope as _scope
+    from . import self_guard as _sg
+    from urllib.parse import urljoin, urlsplit
+
+    sc = _scope.parse_scope(pentest.get("target_address"), pentest.get("scope")) if pentest else None
+    cur = url
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=20, transport=transport) as cl:
+            for hop in range(_WEB_FETCH_MAX_HOPS + 1):
+                if hop == 0 and approved_first:
+                    try:
+                        u = urlsplit(cur)
+                        port = u.port or (443 if u.scheme == "https" else 80)
+                    except ValueError:
+                        return None, f"ERROR: malformed url {cur!r}"
+                    refusal = _sg.self_reason(u.hostname, port)
+                else:
+                    refusal = _ht._scope_refusal(sc, cur)
+                if refusal:
+                    what = "redirect to " if hop else ""
+                    return None, f"REFUSED: {what}{cur}: {refusal}"
+                r = await cl.get(cur, headers={"User-Agent": _WEB_FETCH_UA})
+                loc = r.headers.get("location")
+                if r.status_code in (301, 302, 303, 307, 308) and loc:
+                    cur = urljoin(cur, loc)
+                    continue
+                return r, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"ERROR: web_fetch failed: {type(exc).__name__}: {exc}"
+    return None, f"ERROR: web_fetch stopped after {_WEB_FETCH_MAX_HOPS} redirects (last: {cur})"
 
 
 def _exc_text(exc: BaseException) -> str:
@@ -130,11 +177,55 @@ def is_context_length_error(exc: BaseException) -> bool:
     return any(m in t for m in _CTX_ERR_MARKERS)
 
 
+def provider_message(exc: BaseException, limit: int = 300) -> str:
+    """The provider's own error message (``body.error.message``), whitespace-collapsed and without upgrade
+    upsells — the full str(exc) is mostly the SDK's prefix and was cut off before the limit numbers."""
+    body = getattr(exc, "body", None)
+    msg = ""
+    if isinstance(body, dict):
+        err = body.get("error") if isinstance(body.get("error"), dict) else body
+        msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+        # OpenRouter: the message is a generic "Provider returned error"; the upstream's own text is metadata.raw
+        meta = err.get("metadata") if isinstance(err, dict) else None
+        raw = meta.get("raw") if isinstance(meta, dict) else None
+        if isinstance(raw, str) and raw.strip() and raw.strip() not in msg:
+            msg = f"{msg}: {raw.strip()}" if msg else raw.strip()
+    msg = " ".join((msg or str(exc)).split())
+    msg = re.split(r"\s+(?:Need more tokens\?|Upgrade to|Visit https?://)", msg, maxsplit=1)[0]
+    return msg[:limit]
+
+
+_TOO_LARGE_RE = re.compile(r"request too large|request is too large", re.I)
+_PER_MINUTE_RE = re.compile(r"tokens per minute|\btpm\b", re.I)
+_LIMIT_REQ_RE = re.compile(r"limit\s+(\d+)\D+?requested\s+(\d+)", re.I)
+
+
+def request_exceeds_rate_window(exc: BaseException) -> tuple[int, int] | None:
+    """(limit, requested) when ONE request is larger than the provider's per-minute token allowance (Groq's free
+    tier: 413 "Request too large … tokens per minute (TPM): Limit 8000, Requested 8814"). Waiting never helps —
+    the request must shrink, or the plan / model must change. None otherwise."""
+    if not isinstance(exc, openai.APIStatusError):
+        return None
+    t = _exc_text(exc)
+    if not ((exc.status_code == 413 or _TOO_LARGE_RE.search(t)) and _PER_MINUTE_RE.search(t)) \
+            or exc.status_code == 429:
+        return None
+    m = _LIMIT_REQ_RE.search(t)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+class RequestTooLargeForPlanError(RuntimeError):
+    """A single request exceeds the provider's per-minute token allowance, even after compacting."""
+
+
 def is_retryable(exc: BaseException) -> bool:
     """Transient provider failure worth retrying: connection errors/timeouts, a dropped stream, 408/409/429,
     5xx. NOT auth/permission/bad-request (retrying can't fix those) and not an exhausted quota (a 429 that
     says insufficient_quota will fail identically forever)."""
-    if isinstance(exc, asyncio.CancelledError):
+    if isinstance(exc, (asyncio.CancelledError, ModelRefusalError)):
+        return False
+    from . import refusal as _refusal
+    if _refusal.is_model_refusal(_exc_text(exc)):  # a safety refusal is refused again on retry
         return False
     if isinstance(exc, (openai.APITimeoutError, openai.APIConnectionError)):
         return True
@@ -984,13 +1075,30 @@ class OpenAIAgent:
                                         "message": "provider says the context is too long — compacting and retrying"})
                     await self._shrink_context(reason="provider context-length error", force=True)
                     continue
+                too_large = request_exceeds_rate_window(exc)
+                if too_large is not None:
+                    lim, req = too_large
+                    sizes = f" ({req:,} tokens; the limit is {lim:,} per minute)" if lim else ""
+                    if not shrunk:
+                        shrunk = True
+                        await self.publish({"kind": "note", "session_id": self.session_id, "message": (
+                            f"this request is larger than the provider's per-minute token limit{sizes} — "
+                            "compacting and retrying")})
+                        await self._shrink_context(reason="request larger than the per-minute limit", force=True)
+                        continue
+                    raise RequestTooLargeForPlanError(
+                        f"a single request is larger than {self.model}'s per-minute token limit on this provider "
+                        f"plan{sizes}, even after compacting, so it can never be sent. Use a model or plan with a "
+                        "higher per-minute limit.") from exc
                 if not is_retryable(exc) or attempt >= len(delays):
                     raise
                 delay = max(delays[attempt], retry_after_seconds(exc) or 0.0)
                 attempt += 1
+                status = getattr(exc, "status_code", None)
+                what = "rate limited by the provider" if status == 429 else \
+                    f"provider error ({type(exc).__name__})"
                 await self.publish({"kind": "note", "session_id": self.session_id, "message": (
-                    f"provider error ({type(exc).__name__}: {str(exc)[:200]}) — retry {attempt}/{len(delays)} "
-                    f"in {delay:.1f}s")})
+                    f"{what}: {provider_message(exc)} — waiting {delay:.0f}s, retry {attempt}/{len(delays)}")})
                 await asyncio.sleep(delay)
 
     async def _stream_once(self) -> tuple[str, dict[int, dict], str]:
@@ -1002,6 +1110,8 @@ class OpenAIAgent:
         )
         content = ""
         reasoning_acc = ""  # DeepSeek: the assistant's reasoning_content for THIS turn (must be echoed back next turn)
+        refusal_acc = ""    # OpenAI structured refusal text (delta.refusal)
+        finish = ""
         tcs: dict[int, dict] = {}
         async for chunk in stream:
             if self._stop or self._stop_turn:
@@ -1017,9 +1127,13 @@ class OpenAIAgent:
                 await self._emit_usage(chunk.usage)
             if not chunk.choices:
                 continue
+            finish = str(getattr(chunk.choices[0], "finish_reason", None) or finish or "")
             delta = chunk.choices[0].delta
             if delta is None:
                 continue
+            ref = getattr(delta, "refusal", None)
+            if isinstance(ref, str) and ref:
+                refusal_acc += ref
             reasoning = getattr(delta, "reasoning_content", None)
             if reasoning:
                 reasoning_acc += reasoning
@@ -1036,6 +1150,11 @@ class OpenAIAgent:
                     slot["name"] = tc.function.name
                 if tc.function and tc.function.arguments:
                     slot["args"] += tc.function.arguments
+        if not (self._stop or self._stop_turn) and (finish == "content_filter" or (refusal_acc and not content
+                                                                                    and not tcs)):
+            # The provider's SAFETY system stopped / refused the response: terminal for this agent (refusal.py).
+            raise ModelRefusalError(f"content_filter: the provider's safety system refused the response"
+                                    + (f" - {refusal_acc.strip()[:200]}" if refusal_acc.strip() else ""))
         return content, tcs, reasoning_acc
 
     def _reasoning_kwargs(self) -> dict:
@@ -1606,49 +1725,22 @@ class OpenAIAgent:
                 return "ERROR: empty url"
             if not url.startswith(("http://", "https://")):
                 url = "https://" + url
+            hard = hard_deny_reason("web_fetch", {"url": url}, pentest_id=self.pentest_id)
+            if hard:
+                return f"REFUSED: {hard}"
             reason = _escalation_reason("web_fetch", {"url": url}, pentest_id=self.pentest_id)  # scope only
-            if reason and self.session_id not in _AUTO_APPROVE:
+            if reason and (self.session_id not in _AUTO_APPROVE or host_protected_reason(reason)):
                 decision = await self._approval("web_fetch", {"url": url}, reason)
                 if not decision.get("allow"):
                     return f"DENIED by operator: {decision.get('message') or 'denied'}"
-            try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=20) as cl:
-                    r = await cl.get(url, headers={"User-Agent": "sonata/0.1.0 (authorized testing)"})
-            except Exception as exc:  # noqa: BLE001
-                return f"ERROR: web_fetch failed: {type(exc).__name__}: {exc}"
+            r, err = await fetch_checked(url, _pentest_doc(None, self.pentest_id), approved_first=bool(reason))
+            if err:
+                return err
             body = r.text
             if "html" in r.headers.get("content-type", "").lower():
                 body = _html_to_text(body)
             self._full_output = body  # provenance gets the whole page, not just the _WEB_CAP the model sees
             return f"GET {url} -> {r.status_code} ({len(body)} chars)\n{body[:_WEB_CAP]}"
-
-        async def web_search(a: dict) -> str:
-            q = str(a.get("query", "")).strip()
-            if not q:
-                return "ERROR: empty query"
-            # Best-effort, no-key search via DuckDuckGo's HTML endpoint. Scraped endpoints are fragile, so this
-            # degrades GRACEFULLY: on any failure it tells the agent to fall back to web_fetch on known URLs.
-            ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                  "Chrome/120.0 Safari/537.36")
-            try:
-                async with httpx.AsyncClient(follow_redirects=True, timeout=20) as cl:
-                    r = await cl.get("https://html.duckduckgo.com/html/", params={"q": q},
-                                     headers={"User-Agent": ua})
-                pairs = re.findall(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', r.text, re.S)
-                from urllib.parse import unquote
-
-                out = []
-                for href, title in pairs[:8]:
-                    m = re.search(r"uddg=([^&]+)", href)  # DDG wraps results in a redirect
-                    link = unquote(m.group(1)) if m else href
-                    out.append(f"- {_html_to_text(title)}\n  {link}")
-            except Exception as exc:  # noqa: BLE001
-                return (f"web_search failed ({type(exc).__name__}: {exc}). Fall back to web_fetch on URLs you "
-                        "already know (the program/scope page, the target's docs site).")
-            if not out:
-                return ("web_search returned no parseable results (the endpoint may be rate-limited or its "
-                        "markup changed). Fall back to web_fetch on known URLs, or try a more specific query.")
-            return f"search results for: {q}\n" + "\n".join(out)
 
         async def _do_shell(cmd: str, timeout: int, *, shell_kind: str) -> str:
             label = "run_powershell" if shell_kind == "powershell" else "run_shell"
@@ -1671,9 +1763,19 @@ class OpenAIAgent:
             # The shared gate: command_policy (routed to the classifier for the shell it will ACTUALLY run in —
             # bash/wsl/git-bash → POSIX, cmd → classify_cmd, powershell → classify_powershell) + legacy
             # patterns + engagement-scope check (claude_adapter).
-            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id,
-                                        shell=_operator_shell.classify_shell_arg(shell_kind))
-            if reason and self.session_id not in _AUTO_APPROVE:
+            hard = hard_deny_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd,
+                                    sandboxed=bool(ex0.is_sandbox))
+            if hard:  # never asked, never auto-approved
+                return f"REFUSED: {hard}"
+            # Full-control sandbox: run_shell executes as root INSIDE the disposable container (ex0 IS the
+            # executor that runs it, below) → in-container-only clauses relax (app.full_control); scope,
+            # self-guard and host-credential clauses do not.
+            in_box = bool(getattr(ex0, "full_control", False))
+            _sandbox.set_full_control_session(self.session_id, in_box)
+            reason = _escalation_reason("Bash", {"command": cmd}, pentest_id=self.pentest_id, cwd=self.cwd,
+                                        shell=_operator_shell.classify_shell_arg(shell_kind), in_container=in_box,
+                                        sandboxed=bool(ex0.is_sandbox))
+            if reason and (self.session_id not in _AUTO_APPROVE or host_protected_reason(reason)):
                 decision = await self._approval(label, {"command": cmd, "shell": shell_kind}, reason)
                 if not decision.get("allow"):
                     return f"DENIED by operator: {decision.get('message') or 'denied'}"
@@ -1686,7 +1788,7 @@ class OpenAIAgent:
             out_path = Path(tempfile.gettempdir()) / f"agentsh-{uuid.uuid4().hex}.log"
             # WHERE it runs: the host (LocalExecutor — the default, unchanged) or this pentest's opt-in Docker
             # sandbox (fails closed: a SandboxError means the command was NOT run anywhere).
-            ex = _sandbox.executor_for(self.pentest_id)
+            ex = ex0  # the executor the gate judged (a settings change mid-call must not switch it)
 
             params = _operator_shell.spawn_params(shell_kind)
 
@@ -1795,7 +1897,7 @@ class OpenAIAgent:
                 return f"(interrupted by operator)\n{model_out}"
             if timed_out:
                 return (f"ERROR: command timed out after {timeout}s and was killed. If you were starting "
-                        "a server, background it: `nohup python app.py >server.log 2>&1 & sleep 2` then curl it, "
+                        "a server, background it: `nohup <server cmd> >server.log 2>&1 & sleep 2` then curl it, "
                         f"then `kill %1`. For a legitimately slow command pass a larger timeout (max "
                         f"{_SHELL_TIMEOUT_MAX}).\n{model_out}")
             if oversized:
@@ -1903,8 +2005,8 @@ class OpenAIAgent:
         H["glob"] = glob_files
         if "WebFetch" not in no:  # the coordinator is denied web (it coordinates; solvers do the testing)
             tools.append(_fn("web_fetch", "Fetch a URL over HTTP(S) and return its text (HTML is reduced to "
-                             "readable text). Use for online research — program/scope pages, target docs, "
-                             "advisories. Read-only GET.", {"url": {"type": "string"}}, ["url"]))
+                             "readable text). Read-only GET — scope-checked like http_request. For public "
+                             "research (advisories, docs, write-ups) prefer fetch_page.", {"url": {"type": "string"}}, ["url"]))
             H["web_fetch"] = web_fetch
         if agent_http.granted(rd):  # roles that already have web_fetch or run_shell
             async def http_request(a: dict) -> str:
@@ -1965,11 +2067,8 @@ class OpenAIAgent:
         _agent_subagent.register_openai(self, tools, H)
         from . import agent_setup as _agent_setup  # guided-setup tools (role 'setup' only; no shell/web)
         _agent_setup.register_openai(self, tools, H)
-        if "WebSearch" not in no:
-            tools.append(_fn("web_search", "Search the web (DuckDuckGo) and return result titles + links. "
-                             "Best-effort; if it returns nothing, fetch known URLs with web_fetch instead.",
-                             {"query": {"type": "string"}}, ["query"]))
-            H["web_search"] = web_search
+        from . import agent_research as _agent_research  # cve_lookup / web_search / fetch_page (public internet)
+        _agent_research.register_openai(self, tools, H)
         if "Bash" not in no:  # static-only roles (researcher) don't get a shell
             _enabled_shells = _operator_shell.enabled_shells()
             _shell_props: dict = {

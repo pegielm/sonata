@@ -104,6 +104,6 @@ def test_http_request_defaults_tls_verification_off(tmp_path):
         return _R()
 
     with patch.object(agent_http.http_tool, "http_request", fake_http_request):
-        _a.run(agent_http.run({"url": "https://127.0.0.1:1/"}, session_id="s", pentest_id=None,
+        _a.run(agent_http.run({"url": "https://10.0.0.5:1/"}, session_id="s", pentest_id=None,
                               cwd=str(tmp_path), approve=None))
     assert captured.get("verify_tls") is False

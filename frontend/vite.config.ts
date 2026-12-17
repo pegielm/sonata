@@ -16,6 +16,10 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": backend,
+      // Sign-in: `sonata --frontend --open` opens http://localhost:5173/auth?code=... - proxied here so the
+      // backend's session cookie is set on the dev server's origin. (By hand: open /?token=<token> on the
+      // backend port, or /auth?token=<token> on this one.)
+      "/auth": backend,
       "/ws": { target: backend, ws: true },
     },
   },

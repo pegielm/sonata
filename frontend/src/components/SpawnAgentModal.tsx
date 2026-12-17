@@ -5,8 +5,10 @@ import { spawnClaude } from "../ws";
 import { AGENT_ROLES } from "../roles";
 import { keyFor, runtimeAndProvider, modelsForKey } from "../models";
 import { Icon } from "./icons";
+import { useEscapeClose } from "../hooks/useEscapeClose";
 
 export function SpawnAgentModal({ preset, onClose }: { preset: SpawnPreset; onClose: () => void }) {
+  const overlayRef = useEscapeClose(onClose);
   const sessions = useSessions();
   const { activeId } = usePentests();
   const { blueprints, runtimes, mcpServers } = useConfig();
@@ -73,7 +75,7 @@ export function SpawnAgentModal({ preset, onClose }: { preset: SpawnPreset; onCl
   }
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div ref={overlayRef} className="modal-overlay" onMouseDown={onClose}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <span>New agent</span>

@@ -311,3 +311,23 @@ def test_setup_endpoint_409_without_pentest_when_no_runtime(client, monkeypatch)
     r = client.post("/api/pentests/setup", json={"mode": "pentest"})
     assert r.status_code == 409 and "pentest" not in r.json()
     assert len(PENTESTS) == before  # no draft created
+
+
+def test_verify_says_when_a_row_is_cached_and_when_no_target_was_checked():
+    # The setup agent reports verify rows verbatim: a cached pass must say it is cached, and a pentest with no
+    # managed target gets an explicit "not checked" row (it once called an unconfigured target "healthy").
+    preflight_verify.reset_cache()
+
+    async def rt_test(runtime, provider_id, model):
+        return {"ok": True, "detail": "pong"}
+
+    pentest = {"id": "v2", "agents": [{"role": "reporter", "runtime": "claude", "model": "haiku"}]}
+    run = lambda: asyncio.run(preflight_verify.verify(pentest, runtime_test=rt_test, bridge_test=lambda p: _ok(),
+                                                      mcp_probe=lambda c: _ok()))
+    first = {c["id"]: c for c in run()}
+    assert "cached" not in first["verify.runtime:claude:haiku"]["detail"]
+    second = {c["id"]: c for c in run()}
+    assert "cached result" in second["verify.runtime:claude:haiku"]["detail"]
+    tgt = second["verify.target"]
+    assert tgt["level"] == "info" and "none was checked" in tgt["detail"]
+    assert preflight_verify.verified_state()[0] is True  # an info row does not block "verified"

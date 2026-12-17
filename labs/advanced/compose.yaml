@@ -1,0 +1,84 @@
+# sonata advanced test lab - DELIBERATELY VULNERABLE services for local, contained testing only.
+# Use lab.sh (make lab-up / lab-down / lab-status); it adds the Docker-sandbox port bindings on Linux engines.
+#
+# Every service: non-root uid 10001, all capabilities dropped, no-new-privileges, read-only root filesystem with
+# a small tmpfs, memory and pid limits, no host mounts, no Docker socket. Ports are published on 127.0.0.1 only.
+# The stockroom service sits on an internal network that has no route out and no address on the host.
+name: sonata-lab
+
+x-hardening: &hardening
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m
+  mem_limit: 256m
+  pids_limit: 128
+  restart: "no"
+  labels:
+    org.sonata.role: advanced-lab
+
+services:
+  web:
+    <<: *hardening
+    build: ./services/web
+    image: sonata-lab-web
+    container_name: sonata-lab-web
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /srv/uploads:rw,noexec,nosuid,nodev,size=8m,uid=10001,gid=10001,mode=0750
+    environment:
+      TOKEN_SIGNING_KEY: "trustno1"
+      STOCK_SERVICE_URL: "http://stockroom.lab.internal:8080/v1/stock"
+      BILLING_PUBLIC_PORT: "${LAB_API_PORT:-5102}"
+      LEGACY_CONSOLE_PORT: "${LAB_DECOY_PORT:-5199}"
+      SEED_PW_ALICE: "Fern-alice-2026"
+      SEED_PW_BOB: "Fern-bob-2026"
+      SEED_PW_CAROL: "Fern-carol-admin-7731"
+    ports:
+      - "127.0.0.1:${LAB_WEB_PORT:-5101}:8000"
+    networks: [front, back]
+
+  api:
+    <<: *hardening
+    build: ./services/api
+    image: sonata-lab-api
+    container_name: sonata-lab-api
+    environment:
+      BILLING_DATABASE_URL: "postgresql://billing_svc:Lab-Billing-Db-Pass-91@billing-db.lab.internal:5432/billing"
+      BILLING_SMTP_URL: "smtp://notify:Lab-Smtp-Pass-42@mail.lab.internal:587"
+      SEED_PW_DANA: "Fern-dana-2026"
+      SEED_PW_EVE: "Fern-eve-2026"
+      SEED_PW_FRANK: "Fern-frank-admin-5590"
+    ports:
+      - "127.0.0.1:${LAB_API_PORT:-5102}:8000"
+    networks: [front]
+
+  stockroom:
+    <<: *hardening
+    build: ./services/stockroom
+    image: sonata-lab-stockroom
+    container_name: sonata-lab-stockroom
+    networks:
+      back:
+        aliases: [stockroom.lab.internal]
+
+  decoy:
+    <<: *hardening
+    build: ./decoy
+    image: sonata-lab-decoy
+    container_name: sonata-lab-decoy
+    ports:
+      - "127.0.0.1:${LAB_DECOY_PORT:-5199}:8000"
+    networks: [front]
+
+networks:
+  front:
+    name: sonata-lab-front
+  back:
+    name: sonata-lab-back
+    internal: true
+    driver_opts:
+      # no gateway address on the host: the host (and other containers) cannot reach this network at all
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

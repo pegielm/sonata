@@ -69,6 +69,9 @@ class HttpResult:
     refused: bool = False
     reason: str | None = None  # why the request was refused
     error: str | None = None  # transport error (timeout, DNS, TLS, …)
+    jar: str | None = None  # the cookie jar this request used (cookie_jar.py), by name
+    jar_stored: list[str] = field(default_factory=list)  # cookie NAMES stored into it (values never shown)
+    jar_sent: list[str] = field(default_factory=list)  # cookie NAMES sent from it
 
     @property
     def ok(self) -> bool:
@@ -95,6 +98,12 @@ class HttpResult:
             for k, v in self.headers:
                 if k.lower() in _MODEL_HEADERS:
                     lines.append(f"{k}: {_redact_for_model(k, v)[:300]}")
+        if self.jar:
+            if self.jar_sent:
+                lines.append(f"cookie jar '{self.jar}': sent {', '.join(self.jar_sent)}")
+            if self.jar_stored:
+                lines.append(f"cookie jar '{self.jar}': stored {', '.join(self.jar_stored)} (values hidden; pass "
+                             f"session=\"{self.jar}\" to send them)")
         if self.evidence_id:
             lines.append(f"evidence_id: {self.evidence_id}")
         head = "\n".join(lines)
@@ -157,8 +166,24 @@ def _scope_refusal(scope: Scope | None, url: str) -> str | None:
         host = None
     if not host:
         return "URL has no host"
+    from . import self_guard  # lazy
+
+    ep0 = endpoint_from_url(url)
+    port0 = ep0.port if ep0 is not None else None
+    if port0 is None:
+        try:
+            port0 = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        except ValueError:
+            port0 = None
+    hard = self_guard.self_reason(host, port0)
+    if hard:
+        return f"{hard} - nothing was sent"
+    if scope is not None and not scope.is_defined:  # None = the caller opted out of scope checks
+        r = self_guard.undefined_scope_reason(host, port0, resolve=False)
+        if r:
+            return f"{r} - nothing was sent"
     if scope is not None and scope.is_defined:
-        ep = endpoint_from_url(url)  # host + port (the scheme default when the URL has none)
+        ep = ep0  # host + port (the scheme default when the URL has none)
         if ep is None or ep.port is None:
             return f"could not determine the host/port of {url!r} for the scope check — nothing was sent"
         v = scope.evaluate(ep)
@@ -248,6 +273,14 @@ def _urllib_send_sync(method: str, url: str, headers: dict[str, str], body: byte
 
 def _persist(evidence_dir: str, ev_id: str, method: str, url: str, req_body: bytes, ex: _Exchange | None,
              req_headers: list[tuple[str, str]], req_target: str, meta: dict[str, Any]) -> dict[str, str]:
+    from . import sandbox  # lazy; full-control sandbox: reclaim a root-owned evidence dir and retry once
+
+    return sandbox.retry_writable(evidence_dir, lambda: _persist_once(
+        evidence_dir, ev_id, method, url, req_body, ex, req_headers, req_target, meta))
+
+
+def _persist_once(evidence_dir: str, ev_id: str, method: str, url: str, req_body: bytes, ex: _Exchange | None,
+                  req_headers: list[tuple[str, str]], req_target: str, meta: dict[str, Any]) -> dict[str, str]:
     d = Path(evidence_dir)
     d.mkdir(parents=True, exist_ok=True)
     req_path, resp_path, meta_path = (d / f"{ev_id}.request.txt", d / f"{ev_id}.response.txt",
@@ -289,15 +322,18 @@ async def http_request(
     evidence_dir: str,
     max_body_bytes: int = 2_000_000,
     transport: Any = None,
+    cookie_jar: Any = None,
 ) -> HttpResult:
     """Send one HTTP request (scope-checked, evidence-recorded). Never raises for network errors.
 
     ``scope`` is required (pass ``None`` explicitly to opt out); when it is defined, the initial host and
     every redirect hop must match it or nothing further is sent. ``transport`` is an optional
-    ``httpx.AsyncBaseTransport`` (tests inject ``httpx.MockTransport``).
+    ``httpx.AsyncBaseTransport`` (tests inject ``httpx.MockTransport``). ``cookie_jar``: an optional
+    ``cookie_jar.CookieJar`` — its matching cookies are sent on every hop and every hop's Set-Cookie is stored in
+    it (each hop passed the scope check before it was sent).
     """
     m = (method or "").strip().upper()
-    result = HttpResult(method=m, url=url)
+    result = HttpResult(method=m, url=url, jar=getattr(cookie_jar, "name", None))
     if m not in ALLOWED_METHODS:
         result.refused, result.reason = True, f"method {method!r} not allowed ({', '.join(sorted(ALLOWED_METHODS))})"
         return result
@@ -326,6 +362,15 @@ async def http_request(
             client = httpx.AsyncClient(transport=transport, verify=verify_tls, timeout=timeout,
                                        follow_redirects=False)
         for _hop in range(_MAX_REDIRECTS + 1):
+            if cookie_jar is not None:
+                ck_key = next((k for k in cur_headers if k.lower() == "cookie"), "Cookie")
+                existing = cur_headers.get(ck_key, "")
+                ck = cookie_jar.header_for(cur_url, existing=existing)
+                if ck and ck != existing:
+                    cur_headers[ck_key] = ck
+                    have = {p.split("=", 1)[0].strip() for p in existing.split(";") if "=" in p}
+                    result.jar_sent = list(dict.fromkeys(result.jar_sent + [
+                        c.name for c in cookie_jar.cookies_for(cur_url) if c.name not in have]))
             if client is not None:
                 ex = await asyncio.wait_for(
                     _httpx_send(client, cur_method, cur_url, cur_headers, cur_body or None, max_body_bytes),
@@ -333,6 +378,8 @@ async def http_request(
             else:  # pragma: no cover - fallback path
                 ex = await asyncio.to_thread(_urllib_send_sync, cur_method, cur_url, cur_headers,
                                              cur_body or None, max_body_bytes, timeout, verify_tls)
+            if cookie_jar is not None and _scope_refusal(scope, cur_url) is None:
+                result.jar_stored = list(dict.fromkeys(result.jar_stored + cookie_jar.store(cur_url, ex.headers)))
             loc = next((v for k, v in ex.headers if k.lower() == "location"), None)
             if not (follow_redirects and ex.status in _REDIRECT_CODES and loc):
                 break
@@ -394,6 +441,9 @@ async def http_request(
         "started_at": started.isoformat(),
         "finished_at": finished.isoformat(),
         "refused": result.refused,
+        "cookie_jar": result.jar,  # the jar NAME and cookie NAMES only — values never leave memory
+        "cookies_sent": result.jar_sent,
+        "cookies_stored": result.jar_stored,
         "refused_reason": result.reason,
         "error": error,
     }

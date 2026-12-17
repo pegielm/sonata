@@ -109,7 +109,8 @@ export function Segmented<T extends string>({
   label,
 }: {
   value: T;
-  options: Array<{ value: T; label: ReactNode; icon?: IconName }>;
+  /** `disabled` options are greyed out; `title` explains why (shown on hover). */
+  options: Array<{ value: T; label: ReactNode; icon?: IconName; disabled?: boolean; title?: string }>;
   onChange: (value: T) => void;
   label: string;
 }) {
@@ -118,8 +119,11 @@ export function Segmented<T extends string>({
       {options.map((option) => (
         <button
           key={option.value}
+          type="button"
           className={cx("ui-segmented-option", option.value === value && "active")}
           aria-pressed={option.value === value}
+          disabled={option.disabled}
+          title={option.title}
           onClick={() => onChange(option.value)}
         >
           {option.icon && <Icon name={option.icon} size={13} />}

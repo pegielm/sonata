@@ -20,6 +20,7 @@ const VIEWS: Array<{ id: ViewId; label: string; icon: IconName }> = [
   { id: "data", label: "Pentest data", icon: "database" },
   { id: "vulns", label: "Vulnerabilities", icon: "shield" },
   { id: "loot", label: "Loot", icon: "folder" },
+  { id: "traffic", label: "Traffic", icon: "terminal" },
   { id: "report", label: "Report", icon: "document" },
   { id: "tree", label: "Agent map", icon: "map" },
 ];

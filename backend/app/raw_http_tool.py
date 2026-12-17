@@ -132,6 +132,13 @@ def _scope_refusal(scope: Scope | None, host: str, port: int, tls: bool) -> str 
         return "no host given"
     if not (0 < port < 65536):
         return f"invalid port {port!r}"
+    from . import self_guard  # lazy
+
+    hard = self_guard.self_reason(host, port) or (
+        self_guard.undefined_scope_reason(host, port, resolve=False) if scope is not None and not scope.is_defined
+        else None)
+    if hard:
+        return f"{hard} - nothing was sent"
     if scope is not None and scope.is_defined:
         ep = endpoint_from_url(f"{'https' if tls else 'http'}://{host}:{port}")
         if ep is None or ep.port is None:
@@ -181,6 +188,14 @@ async def _drain(reader: asyncio.StreamReader, cap: int, read_timeout: float,
 
 def _persist(evidence_dir: str, ev_id: str, host: str, port: int, tls: bool, request: bytes,
              stored: bytes, meta: dict[str, Any]) -> dict[str, str]:
+    from . import sandbox  # lazy; full-control sandbox: reclaim a root-owned evidence dir and retry once
+
+    return sandbox.retry_writable(evidence_dir, lambda: _persist_once(
+        evidence_dir, ev_id, host, port, tls, request, stored, meta))
+
+
+def _persist_once(evidence_dir: str, ev_id: str, host: str, port: int, tls: bool, request: bytes,
+                  stored: bytes, meta: dict[str, Any]) -> dict[str, str]:
     d = Path(evidence_dir)
     d.mkdir(parents=True, exist_ok=True)
     req_path, resp_path, meta_path = (d / f"{ev_id}.request.txt", d / f"{ev_id}.response.txt",

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Administration</h1>
+<div class="card"><table><tr><th>#</th><th>User</th><th>Role</th><th>Email</th></tr>
+{% for u in users %}<tr><td>{{ u['id'] }}</td><td>{{ u['username'] }}</td><td>{{ u['role'] }}</td><td>{{ u['email'] }}</td></tr>{% endfor %}
+</table>
+<p><a href="/admin/users/export">Export users (CSV)</a></p></div>
+{% endblock %}

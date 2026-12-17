@@ -255,7 +255,7 @@ def test_raw_request_size_cap(tmp_path):
     out = _run_raw({"host": "10.0.0.5", "port": 80, "raw": "GET / HTTP/1.1\r\n\r\n" + "A" *
                     (raw_http_tool.MAX_REQUEST_BYTES + 1)}, p["id"], never)
     assert out.startswith("ERROR") and "cap" in out
-    res = asyncio.run(raw_http_tool.raw_request(host="127.0.0.1", port=1, tls=False,
+    res = asyncio.run(raw_http_tool.raw_request(host="10.0.0.5", port=1, tls=False,
                                                 raw=b"A" * (raw_http_tool.MAX_REQUEST_BYTES + 1), scope=None,
                                                 evidence_dir=str(tmp_path)))
     assert res.refused and "cap" in (res.reason or "")

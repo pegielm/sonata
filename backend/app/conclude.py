@@ -191,6 +191,15 @@ def attach(agent: Any, role_def: Any = None, *, enabled: Callable[[], bool] | No
                 if s == "running" and not st.in_turn:
                     st.in_turn, st.activity, st.recorded_in_turn, st.abnormal = True, 0, False, None
                 elif s == "idle":
+                    if ev.get("end_reason") in ("rate_limit", "overloaded"):
+                        # a provider rate limit / overload is not a failed turn to bank: asking again now just
+                        # hits the same limit. ratelimit.py backs off and resumes the session instead.
+                        st.abnormal = None
+                    elif ev.get("end_reason") == "model_refusal":
+                        # the provider's safety system refused this conversation: a conclude turn would be
+                        # refused again (refusal.py ends the session instead).
+                        st.abnormal = None
+                        st.stopped = True
                     if st.in_turn:
                         st.in_turn = False
                         if st.in_conclude:

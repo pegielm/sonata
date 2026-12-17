@@ -14,6 +14,11 @@ from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
 
+try:  # the CLI's rate-limit status event (newer SDKs); absent → the AssistantMessage.error path still classifies
+    from claude_agent_sdk import RateLimitEvent as _RateLimitEvent
+except ImportError:  # pragma: no cover - older SDK
+    _RateLimitEvent = None  # type: ignore[assignment,misc]
+
 from .claude_adapter import _emit
 
 Publish = Callable[[dict], Awaitable[None]]
@@ -60,10 +65,13 @@ def permission_request_fields(request_id: str, tool: str, inp: dict, reason: str
     try:
         from . import command_policy as _cp
         ids = _cp.rule_ids_of(reason or "")
+        never = _cp.NEVER_ALLOWLIST | _cp.HOST_PROTECTED
     except Exception:  # noqa: BLE001
-        ids = []
+        ids, never = [], frozenset()
     ev = {"id": request_id, "request_id": request_id, "rule_id": ids[0] if ids else None,
-          "rule": reason, "created_at": time.time(), "tool": tool, "input": inp, "reason": reason}
+          "rule": reason, "created_at": time.time(), "tool": tool, "input": inp, "reason": reason,
+          # the UI offers "Always allow this rule" only when the backend would accept it
+          "allowlistable": bool(ids) and not any(i in never for i in ids)}
     if shell:
         ev["shell"] = shell
     return ev
@@ -81,6 +89,34 @@ def auto_decide_permission(session_id: str, pentest_id: str | None, tool: str, i
     # The policy pre-decision lives in ONE place (autonomy.predecide_permission) — this is a thin wrapper so
     # every adapter consults the same classify+decide, with no adapter-local or live_agents-local copy.
     return autonomy.predecide_permission(session_id, pentest_id, tool, inp, reason)
+
+
+async def request_permission(publish: Publish, session_id: str, pentest_id: str | None, tool: str, inp: dict,
+                             reason: str, shell: str | None = None) -> dict:
+    """THE permission path for a tool that pauses for the operator (http_request, raw_http_request, the browser —
+    the in-process MCP tools): consult the autonomy policy first (auto-approve → a lightweight `auto_approved`
+    note, no prompt), otherwise REGISTER the request in PENDING_REQUESTS (so /api/sessions/live lists it and a
+    reloaded UI shows it), publish the contract fields (id, rule_id, created_at, pentest_id …) and wait. Same
+    flow as the shell gate and the own-loop `_approval`. Returns the broker decision ({allow, message})."""
+    from .permissions import broker
+
+    request_id, fut = broker.create(session_id)
+    auto = auto_decide_permission(session_id, pentest_id, tool, inp, reason)
+    if auto is not None:
+        broker.resolve(request_id, {"allow": True, "message": None})
+        await emit_auto_approved(publish, session_id, pentest_id, tool, auto.get("rule"), reason)
+        return await fut
+    fields = permission_request_fields(request_id, tool, inp, reason, shell)
+    register_pending(request_id, {**fields, "session_id": session_id, "pentest_id": pentest_id})
+    await publish({"kind": "permission_request", "session_id": session_id, "pentest_id": pentest_id, **fields})
+    await publish({"kind": "status", "session_id": session_id, "state": "waiting_user"})
+    try:
+        decision = await fut
+    finally:
+        resolve_pending(request_id)
+        await publish({"kind": "permission_resolved", "session_id": session_id, "request_id": request_id})
+    await publish({"kind": "status", "session_id": session_id, "state": "running"})
+    return decision
 
 
 async def emit_auto_approved(publish: Publish, session_id: str, pentest_id: str | None, tool: str,
@@ -221,6 +257,12 @@ def cleanup_session(session_id: str) -> None:
     """Drop a session's pause bookkeeping when its run loop ends (so the sets/events don't leak)."""
     _PAUSED.discard(session_id)
     _RESUME_EVTS.pop(session_id, None)
+    try:  # the session's shell no longer runs anywhere: drop its full-control (in-container) registration
+        from . import sandbox as _sbx
+        _sbx.set_full_control_session(session_id, False)
+        _sbx.set_sandboxed_session(session_id, False)
+    except Exception:
+        pass
     try:  # drop the per-session model-dedup so a revived session re-announces its model
         from . import claude_adapter
         claude_adapter.forget_session(session_id)
@@ -232,6 +274,11 @@ def purge_pentest(pentest_id: str | None) -> list[str]:
     """Clear the per-session latches/bookkeeping for every session of a pentest: pause/stop sets,
     resume-gate events, the model-dedup, and that pentest's pending permission requests. Returns the session
     ids seen. Called by the reset/delete purge helper."""
+    try:  # rate-limit back-offs of this pentest (scheduled resumes) die with it
+        from . import ratelimit as _rl
+        _rl.forget_pentest(pentest_id)
+    except Exception:  # noqa: BLE001
+        pass
     from .state import AGENT_META
     sids = {sid for sid, m in list(AGENT_META.items()) if m.get("pentest_id") == pentest_id}
     sids |= {m.get("session_id") for m in list(PENDING_REQUESTS.values()) if m.get("pentest_id") == pentest_id}
@@ -246,6 +293,16 @@ def purge_pentest(pentest_id: str | None) -> list[str]:
             claude_adapter.forget_session(sid)
         except Exception:  # noqa: BLE001
             pass
+        try:  # http_request cookie jars (in memory) die with their sessions / pentest
+            from . import cookie_jar
+            cookie_jar.forget_session(sid)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from . import cookie_jar
+        cookie_jar.purge_pentest(str(pentest_id or ""))
+    except Exception:  # noqa: BLE001
+        pass
     drop_pending_for_pentest(pentest_id)
     return [s for s in sids if s]
 
@@ -261,7 +318,7 @@ async def wait_while_paused(session_id: str, stop_check: Callable[[], bool]) -> 
 # ---- session end reasons -----------------------------------------------------------------
 # The vocabulary the UI expects on a done/status event + AGENT_META + the live/resumable APIs.
 END_REASONS = ("completed", "stopped", "paused", "rate_limit", "overloaded", "model_error", "turn_cap",
-               "budget", "give_up", "error")
+               "budget", "give_up", "model_refusal", "error")
 
 
 def _retry_after_detail(exc: Any) -> str:
@@ -287,8 +344,13 @@ def _retry_after_detail(exc: Any) -> str:
 def classify_error(exc: BaseException) -> tuple[str, str]:
     """Map a provider/SDK/runtime exception to (end_reason, end_detail). Classifies HTTP 429 (rate_limit) /
     529 (overloaded), SDK rate-limit/overloaded text, 5xx (model_error) and network errors (error)."""
-    text = f"{type(exc).__name__}: {exc}".lower()
+    from . import refusal as _refusal
+
+    raw = f"{type(exc).__name__}: {exc}"
+    text = raw.lower()
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if _refusal.is_model_refusal(raw):  # the provider's SAFETY system refused: terminal, never retried
+        return "model_refusal", _refusal.detail_of(raw)
     retry = _retry_after_detail(exc)
     if status == 429 or "rate limit" in text or "rate_limit" in text or "too many requests" in text:
         return "rate_limit", (retry or "provider rate limit")
@@ -321,9 +383,39 @@ def record_end_reason(session_id: str, reason: str, detail: str = "") -> None:
         pass
 
 
+def claude_turn_error(error: str | None, text: str = "") -> tuple[str, str] | None:
+    """(end_reason, detail) for a Claude turn whose AssistantMessage carried an SDK `error`
+    (claude_agent_sdk.types.AssistantMessageError), or None. The CLI puts the human text — e.g. "You've hit your
+    5-hour limit · resets 2:50am (Europe/Berlin)" — in the same message; it becomes the detail (the reset hint the
+    rate-limit back-off reads)."""
+    e = str(error or "").strip().lower()
+    if not e:
+        return None
+    t = " ".join(str(text or "").split())[:300]
+    from . import refusal as _refusal
+
+    # "API Error: <model>'s safeguards flagged this message …" comes as error 'invalid_request': a SAFETY refusal,
+    # not a malformed request and not a rate limit — terminal for the agent (refusal.py), never retried.
+    if e != "rate_limit" and _refusal.is_model_refusal(t):
+        return "model_refusal", t
+    if e == "rate_limit":
+        return "rate_limit", t or "provider rate limit"
+    if e == "server_error" and "overload" in t.lower():
+        return "overloaded", t
+    if e == "server_error":
+        return "model_error", t or e
+    return "error", f"{e}: {t}" if t else e
+
+
 def end_fields(session_id: str, reason: str, detail: str = "") -> dict:
     """Record + return the end fields to merge into a done/status event."""
     reason = reason if reason in END_REASONS else "error"
+    if reason == "stopped":
+        from . import refusal as _refusal
+
+        if _refusal.is_refused(session_id):  # ended by the refusal observer, not by the operator
+            reason = "model_refusal"
+            detail = detail or (_refusal.refused_detail(session_id))
     record_end_reason(session_id, reason, detail)
     return {"end_reason": reason, "end_detail": detail}
 
@@ -370,6 +462,7 @@ class LiveAgent:
 
     async def interrupt(self) -> None:
         """Halt the current turn (the agent stays alive and returns to idle)."""
+        expect_cli_exit()
         try:
             if self.client is not None:
                 await self.client.interrupt()
@@ -395,6 +488,7 @@ class LiveAgent:
 
     async def stop(self) -> None:
         self._stop = True
+        expect_cli_exit()
         release_paused(self.session_id)  # a paused+stopped loop must leave its gate immediately (no hang)
         try:
             if self.client is not None:
@@ -407,8 +501,16 @@ class LiveAgent:
         try:
             from .claude_sandbox import transport_for  # Docker sandbox: CLI inside the pentest container (or None)
 
-            async with ClaudeSDKClient(options=self.options,
-                                       transport=transport_for(self.options, self.pentest_id)) as client:
+            transport = transport_for(self.options, self.pentest_id)
+            # Full-control sandbox: this session's Bash runs as root in the disposable container → the approval
+            # gate relaxes in-container-only clauses for it (app.full_control). Decided HERE, where the transport
+            # (host vs container) is chosen, so the gate can never relax a command that runs on the host.
+            from . import sandbox as _sbx
+            _sbx.set_sandboxed_session(self.session_id, transport is not None)
+            _sbx.set_full_control_session(
+                self.session_id, transport is not None
+                and bool(getattr(getattr(getattr(transport, "_plan", None), "executor", None), "full_control", False)))
+            async with ClaudeSDKClient(options=self.options, transport=transport) as client:
                 self.client = client
                 # Track the SDK's CLI subprocess (the SDK runs Bash itself): on stop its whole job/tree dies.
                 from . import proc_tracker
@@ -430,6 +532,8 @@ class LiveAgent:
                     if self._stop:
                         break
                     self._turn_end_reason, self._turn_end_detail = "completed", ""  # reset for this turn
+                    turn_err: tuple[str, str] | None = None   # an SDK model error seen this turn (rate limit, …)
+                    retry_at: float | None = None             # the CLI's rate-limit reset time (epoch s), if given
                     await self.publish({"kind": "status", "session_id": self.session_id, "state": "running"})
                     await client.query(text)
                     # Usage accounting: every API call's AssistantMessage carries that call's usage (deduped by
@@ -449,6 +553,16 @@ class LiveAgent:
                                 except Exception:
                                     pass
                         await _emit(self.session_id, msg, self.publish)
+                        # A model error (the account's usage/rate limit, …) comes as an AssistantMessage with
+                        # `error` set and the CLI's text; the ResultMessage that follows only says is_error.
+                        if isinstance(msg, AssistantMessage) and getattr(msg, "error", None) and turn_err is None:
+                            txt = " ".join(getattr(b, "text", "") for b in (msg.content or [])
+                                           if isinstance(getattr(b, "text", None), str))
+                            turn_err = claude_turn_error(msg.error, txt)
+                        if _RateLimitEvent is not None and isinstance(msg, _RateLimitEvent):
+                            info = getattr(msg, "rate_limit_info", None)
+                            if str(getattr(info, "status", "") or "") == "rejected" and getattr(info, "resets_at", None):
+                                retry_at = float(info.resets_at)
                         # Context/usage meter: Claude reports per-turn token usage on the turn-end
                         # ResultMessage — surface it like the own-loop does so the window shows context fill.
                         turn: tuple[int, int, int, int] | None = None
@@ -463,6 +577,13 @@ class LiveAgent:
                             sub = str(getattr(msg, "subtype", "") or "").lower()
                             if "max_turns" in sub:
                                 self._turn_end_reason, self._turn_end_detail = "turn_cap", sub
+                            elif turn_err is not None:  # rate_limit / overloaded / model_error with the CLI's text
+                                self._turn_end_reason, self._turn_end_detail = turn_err
+                            elif (getattr(msg, "is_error", False) or sub.startswith("error")) \
+                                    and _budget_stopped(self.session_id):
+                                # the budget interrupted the turn (error_during_execution): an expected end
+                                self._turn_end_reason, self._turn_end_detail = \
+                                    "budget", "stopped by the token / time budget"
                             elif getattr(msg, "is_error", False) or sub.startswith("error"):
                                 self._turn_end_reason, self._turn_end_detail = "error", sub or "turn error"
                         if isinstance(msg, ResultMessage) and getattr(msg, "usage", None):
@@ -488,13 +609,31 @@ class LiveAgent:
                     if not self._stop:
                         # Carry WHY this turn stopped (turn_cap / error / completed).
                         tef = end_fields(self.session_id, self._turn_end_reason, self._turn_end_detail)
+                        if retry_at and self._turn_end_reason == "rate_limit":
+                            tef["retry_at"] = retry_at  # read by the rate-limit back-off (ratelimit.py)
                         await self.publish({"kind": "status", "session_id": self.session_id,
                                             "state": "idle", **tef})
+                    if self._turn_end_reason == "budget":
+                        # stays idle and resumable (raising the budget lets it continue); if the session ends
+                        # here it ended on the budget, not on an error
+                        self._end_reason, self._end_detail = "budget", self._turn_end_detail
+                    if self._turn_end_reason == "model_refusal":
+                        # The provider's safety system refused this conversation: re-asking it (queued feeds,
+                        # the conclude fallback, a nudge) is refused again. End the session here (refusal.py).
+                        self._end_reason, self._end_detail = "model_refusal", self._turn_end_detail
+                        break
         except Exception as exc:
-            if not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
+            # the budget interrupted this agent: its CLI exiting non-zero is the expected end, not an error
+            budget_stop = _budget_stopped(self.session_id)
+            if budget_stop and not self._stop:
+                self._end_reason, self._end_detail = "budget", "stopped by the token / time budget"
+            elif is_expected_exit_error(str(exc)) and not self._stop:
+                self._end_reason, self._end_detail = "stopped", "the CLI exited after sonata interrupted it"
+            elif not self._stop:  # a stop kills the CLI process outright; its broken pipe is not an error
                 self._end_reason, self._end_detail = classify_error(exc)
                 await self.publish(
-                    {"kind": "error", "session_id": self.session_id, "message": f"{type(exc).__name__}: {exc}"}
+                    {"kind": "error", "session_id": self.session_id,
+                     "message": f"{type(exc).__name__}: {exc}{_cli_not_found_hint(exc, self.session_id)}"}
                 )
         finally:
             reason = "stopped" if self._stop else getattr(self, "_end_reason", "completed")
@@ -503,6 +642,67 @@ class LiveAgent:
             await self.publish({"kind": "status", "session_id": self.session_id, "state": "done", **ef})
             _REGISTRY.pop(self.session_id, None)
             cleanup_session(self.session_id)
+
+
+# ---- an EXPECTED CLI exit is not an error ----------------------------------------------------------------------
+# When sonata stops / interrupts a Claude agent (operator stop, budget exhaustion, pause) the CLI process may exit
+# with code 1 and the SDK logs "Fatal error in message reader: Command failed with exit code 1" at ERROR level —
+# noise in every budget-limited run (seen on Windows). Within EXPECTED_EXIT_WINDOW_S of such a stop that line is
+# demoted to DEBUG; any other SDK error still logs as an error.
+EXPECTED_EXIT_WINDOW_S = 60.0
+_EXPECTED_EXIT_UNTIL = 0.0
+
+
+def expect_cli_exit(window: float = EXPECTED_EXIT_WINDOW_S) -> None:
+    global _EXPECTED_EXIT_UNTIL
+    _EXPECTED_EXIT_UNTIL = max(_EXPECTED_EXIT_UNTIL, time.time() + window)
+
+
+def _budget_stopped(session_id: str) -> bool:
+    """The token / time budget (this agent's or the pentest's) has stopped this agent."""
+    try:
+        from . import budget as _budget
+        return _budget.REG.agent_state(session_id) == "exhausted"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def is_expected_exit_error(text: str) -> bool:
+    """A CLI 'exit code N' failure that follows a stop sonata itself caused."""
+    t = str(text or "")
+    return time.time() < _EXPECTED_EXIT_UNTIL and "exit code" in t.lower() and (
+        "message reader" in t.lower() or "command failed" in t.lower())
+
+
+def _cli_not_found_hint(exc: BaseException, session_id: str | None = None) -> str:
+    """Exit 127 is the shell's 'command not found': name the likely cause instead of a bare exit code."""
+    t = str(exc or "").lower()
+    if "exit code 127" not in t and "exit code: 127" not in t:
+        return ""
+    try:
+        from . import sandbox as _sandbox
+        boxed = _sandbox.sandboxed_session(session_id)
+    except Exception:  # noqa: BLE001
+        boxed = False
+    if boxed:
+        return (" — the agent CLI was not found inside the sandbox container. Use an image that ships it "
+                "(`make worker-image` builds sonata-worker) as the sandbox image.")
+    return " — the agent CLI (or a command it needs) was not found. Check that the runtime's CLI is installed."
+
+
+class _ExpectedExitFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        if record.levelno >= logging.ERROR and is_expected_exit_error(msg):
+            record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+            return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
+        return True
+
+
+logging.getLogger("claude_agent_sdk._internal.query").addFilter(_ExpectedExitFilter())
 
 
 def register(agent: AgentHandle) -> None:
@@ -600,6 +800,9 @@ async def stop_all() -> int:
     return len(sids)
 
 
+PAUSED_NOTE = "paused by you - the current turn was stopped. Send a message to continue."
+
+
 async def pause_all() -> int:
     """PAUSE EVERY live session across ALL pentests — INTERRUPT each in-flight turn (kill its running shell,
     cancel the provider call) but keep the session ALIVE and resumable by sending it another turn. This is
@@ -616,6 +819,11 @@ async def pause_all() -> int:
             else:
                 await a.interrupt()  # a runtime without pause() still parks via the shared gate (wait_while_paused)
             n += 1
+            try:
+                from .state import bus
+                await bus.publish({"kind": "note", "session_id": a.session_id, "message": PAUSED_NOTE})
+            except Exception:  # noqa: BLE001
+                pass
         except Exception:
             pass
     return n
