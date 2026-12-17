@@ -100,6 +100,43 @@ def test_plain_in_scope_curl_still_auto_approves():
     assert A.decide_permission(v, A.GatePolicy.from_pentest(p)).action == "approve"
 
 
+@pytest.mark.parametrize("cmd", FOLLOWING)
+def test_following_clients_are_refused_with_guidance_not_asked(cmd):
+    from app.claude_adapter import hard_deny_reason
+
+    for level in ("supervised", "assisted", "autonomous"):
+        r = hard_deny_reason("Bash", {"command": cmd}, pentest={**PT, "autonomy": level, "auto_approve_risky": True},
+                             sandboxed=True)
+        assert r and "[rule:net-follow-redirect]" in r, (cmd, level, r)
+        assert "http_request" in r and "--max-redirs 0" in r and "allow_redirects=False" in r
+        assert "Do not retry" in r
+
+
+@pytest.mark.parametrize("cmd", FOLLOWING)
+def test_out_of_scope_toggle_lets_following_clients_reach_the_gate(cmd):
+    from app.claude_adapter import hard_deny_reason
+
+    # (`sudo wget` is also a risky action, so the risky toggle is on as well)
+    p = {**PT, "autonomy": "assisted", "auto_approve_out_of_scope": True, "auto_approve_risky": True}
+    assert hard_deny_reason("Bash", {"command": cmd}, pentest=p, sandboxed=True) is None
+    r = _escalation_reason("Bash", {"command": cmd}, pentest=p, sandboxed=True)
+    v = A.classify_permission("Bash", {"command": cmd}, r, p)
+    assert A.decide_permission(v, A.GatePolicy.from_pentest(p)).action == "approve"
+
+
+@pytest.mark.parametrize("cmd", PINNED + ["curl -s http://127.0.0.1:5101/status"])
+def test_pinned_clients_are_not_refused(cmd):
+    from app.claude_adapter import hard_deny_reason
+
+    assert hard_deny_reason("Bash", {"command": cmd}, pentest=PT, sandboxed=True) is None
+
+
+def test_no_scope_no_refusal():
+    from app.claude_adapter import hard_deny_reason
+
+    assert hard_deny_reason("Bash", {"command": f"curl -sL '{URL}'"}, pentest={"id": "x"}, sandboxed=True) is None
+
+
 def test_prompt_tells_agents_how_to_avoid_it():
     from app import prompts
 

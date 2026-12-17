@@ -202,7 +202,8 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
     Today: any shell / web call whose destination is the sonata backend itself (self_guard), file-tool paths
     outside what the agent may touch (file_guard), and — on the operator's machine (not `sandboxed`, i.e. the
     shell does not run in a sonata Docker container) — a shell command whose file operand is a protected root
-    (sonata data, the Claude token file, credential stores: file_guard.shell_verdicts). Runs BEFORE
+    (sonata data, the Claude token file, credential stores: file_guard.shell_verdicts) — and a shell HTTP client
+    that follows redirects while `auto_approve_out_of_scope` is off (`redirect_refusal`). Runs BEFORE
     `_escalation_reason` in every gate."""
     from . import self_guard
     from . import script_scan as _ss
@@ -231,6 +232,9 @@ def hard_deny_reason(tool_name: str, tool_input: dict, *, pentest: dict | None =
                 r = self_guard.self_reason(m.group(1), int(m.group(2)), resolve=False)
                 if r:
                     return r
+            r = redirect_refusal(cmd, _pentest_doc(pentest, pentest_id))
+            if r:
+                return r
         return None
     if tool_name in _WEB_TOOLS:
         ep = _url_endpoint(str(tool_input.get("url") or "").strip())
@@ -360,6 +364,23 @@ def redirect_follow_reason(cmd: str, doc: dict | None) -> str | None:
         return None
     return (f"an HTTP client that follows redirects ({hit}) - a redirect can lead to an out-of-scope host the "
             f"scope check never sees; {_FOLLOW_HINT} [rule:{FOLLOW_REDIRECT_RULE_ID}]")
+
+
+def redirect_refusal(cmd: str, doc: dict | None) -> str | None:
+    """REFUSE (instead of asking the operator) a shell HTTP client that may follow a redirect off-scope, with
+    guidance on the safe alternative. Agents reached for `curl -L` / python requests constantly and each one
+    became an approval prompt; the pinned forms do the same job. Only `auto_approve_out_of_scope` lets such a
+    command through to the normal gate (which then approves it on that toggle)."""
+    if not doc or doc.get("auto_approve_out_of_scope"):
+        return None
+    if not redirect_follow_reason(cmd, doc):
+        return None
+    hit = _follows_redirects(cmd)
+    return (f"an HTTP client that follows redirects ({hit}) can be sent to an out-of-scope host the scope check "
+            "never sees, so it is not run. Use the http_request tool (it scope-checks every redirect hop), or pin "
+            "redirects: curl without -L or with --max-redirs 0, wget --max-redirect=0, python requests with "
+            "allow_redirects=False, fetch with redirect: 'manual'. Do not retry the same request in another "
+            f"redirect-following form. [rule:{FOLLOW_REDIRECT_RULE_ID}]")
 
 
 def local_copy_reason(cmd: str, doc: dict | None) -> str | None:

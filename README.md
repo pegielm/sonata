@@ -464,7 +464,10 @@ Independent toggles override the level for their own category, at every level in
   unparseable commands, and every state-changing HTTP request (POST, PUT, PATCH, DELETE, ...).
   It is off by default. Turn it on only if you understand the consequences.
 - **Auto-approve out-of-scope traffic** (`auto_approve_out_of_scope`) covers requests to destinations
-  outside the scope. A risky command to an out-of-scope host needs both toggles.
+  outside the scope. A risky command to an out-of-scope host needs both toggles. While it is off, a shell
+  HTTP client that follows redirects (`curl -L`, `wget`, python `requests`, `fetch`) is refused without
+  asking you, because a redirect can lead out of scope. The agent is told to use the `http_request` tool,
+  which checks every redirect hop, or to turn redirects off.
 - **Auto-answer questions** (`auto_answer_questions`) is on by default only at the `autonomous` level.
 - **HTTP write policy** (`http_write_policy`: `in-scope`, `ask` or `always-ask`) decides how POST, PUT and
   PATCH are treated while the risky toggle is off.
