@@ -41,6 +41,7 @@ RESUME_TEXT = ("[orchestrator] The model provider's rate limit has reset. Contin
                "stopped; do not repeat work you already recorded.")
 MARGIN_S = 30.0       # wait this long past a reported reset time (clock skew, the provider's own rounding)
 MIN_WAIT_S = 5.0
+UNKNOWN_CAP_S = 600.0  # no reset time reported: 5, 10, 20, 40 … s, capped here
 
 
 def max_wait_s() -> float:
@@ -127,20 +128,22 @@ def seconds_until_reset(text: str | None, now: float | None = None) -> float | N
 
 
 def wait_for(detail: str | None, attempt: int, *, retry_at: float | None = None, now: float | None = None) -> float:
-    """How long to wait before resuming: the reported reset (+ a margin), never less than the shared exponential
-    backoff for repeated hits (attempt ≥ 1), else that backoff alone."""
-    from .autonomy import backoff_delay
-
+    """How long to wait before resuming: the provider's reported wait (+1 s for a relative "retry after N",
+    +MARGIN_S for a wall-clock reset time); with none reported, 5 s doubling per repeated hit (capped)."""
     now = time.time() if now is None else now
     known = None
     if retry_at:
         known = max(0.0, float(retry_at) - now)
     if known is None:
         known = seconds_until_reset(detail, now)
-    floor = backoff_delay(attempt, jitter=False) if (known is None or attempt > 0) else 0.0
     if known is not None:
-        return max(MIN_WAIT_S, known + MARGIN_S, floor)
-    return max(MIN_WAIT_S, floor)
+        # The provider said when: wait exactly that. A relative "retry after 5s" is precise, so only a 1 s margin;
+        # a wall-clock reset time ("resets 2:50am") gets MARGIN_S for clock skew and rounding. No escalating
+        # floor on top — it turned "retry after 5s" into a 60 s wait on the second hit.
+        relative = retry_at is not None or bool(_RESET_IN.search(str(detail or "")))
+        return max(MIN_WAIT_S, known + (1.0 if relative else MARGIN_S))
+    # Nothing reported: start short (free tiers clear within seconds) and double per repeated hit.
+    return min(UNKNOWN_CAP_S, MIN_WAIT_S * (2 ** max(0, int(attempt))))
 
 
 # ---------------------------------------------------------------------------------------------------------

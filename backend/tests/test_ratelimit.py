@@ -64,17 +64,24 @@ def test_no_reset_hint(txt):
 
 
 def test_wait_honours_reset_and_backoff():
-    assert ratelimit.wait_for("retry after 100s", 0, now=0) == pytest.approx(100 + ratelimit.MARGIN_S)
-    assert ratelimit.wait_for(None, 0, retry_at=1000.0, now=400.0) == pytest.approx(600 + ratelimit.MARGIN_S)
-    assert ratelimit.wait_for("no hint", 0, now=0) == 30.0       # the shared backoff (autonomy.BACKOFF_STEPS)
-    assert ratelimit.wait_for("no hint", 2, now=0) == 120.0
-    # a reset already in the past on a repeated hit: never hammer — at least the backoff step
-    assert ratelimit.wait_for("retry after 0s", 3, now=0) == 300.0
+    # the provider said how long: wait that (+1 s), however many hits — "retry after 5s" is 6 s, never 60 s
+    assert ratelimit.wait_for("retry after 100s", 0, now=0) == pytest.approx(101)
+    assert ratelimit.wait_for("retry after 5s", 0, now=0) == pytest.approx(6)
+    assert ratelimit.wait_for("retry after 5s", 3, now=0) == pytest.approx(6)
+    assert ratelimit.wait_for(None, 0, retry_at=1000.0, now=400.0) == pytest.approx(601)
+    # a wall-clock reset time keeps the skew margin
+    assert ratelimit.wait_for("resets 2:50am (UTC)", 0, now=0) >= ratelimit.MARGIN_S
+    # nothing reported: 5 s, doubling per repeated hit, capped
+    assert ratelimit.wait_for("no hint", 0, now=0) == 5.0
+    assert ratelimit.wait_for("no hint", 2, now=0) == 20.0
+    assert ratelimit.wait_for("no hint", 20, now=0) == ratelimit.UNKNOWN_CAP_S
+    # a reset already in the past: the 5 s minimum, not an immediate retry
+    assert ratelimit.wait_for("retry after 0s", 3, now=0) == ratelimit.MIN_WAIT_S
 
 
 def test_plan_caps_by_deadline_and_max_wait(monkeypatch):
     s = ratelimit.plan("p", "s1", "rate_limit", "retry after 100s", now=1000.0)
-    assert not s.gave_up and s.until == pytest.approx(1000 + 100 + ratelimit.MARGIN_S)
+    assert not s.gave_up and s.until == pytest.approx(1000 + 100 + 1)
     assert ratelimit.waiting("p") and "s1" in ratelimit.blocked("p")
     ratelimit.set_deadline("p", 1050.0)
     s = ratelimit.plan("p", "s1", "rate_limit", "retry after 100s", now=1000.0)

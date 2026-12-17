@@ -40,7 +40,8 @@ def test_retry_after_and_backoff_growth_and_floor():
     steps = [au.backoff_delay(i, jitter=False) for i in range(7)]
     assert steps[:5] == [30.0, 60.0, 120.0, 300.0, 600.0]
     assert steps[5] == 600.0 and steps[6] == 600.0          # capped at the last step
-    assert au.backoff_delay(0, retry_after=200.0, jitter=False) == 200.0   # retry-after is a floor
+    assert au.backoff_delay(0, retry_after=200.0, jitter=False) == 201.0   # the provider's wait, +1 s
+    assert au.backoff_delay(3, retry_after=5.0, jitter=False) == 6.0       # never the 300 s step
 
 
 def _psnap(**kw):

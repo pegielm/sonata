@@ -980,11 +980,13 @@ def retry_after_from_text(error_text: str) -> float | None:
 
 
 def backoff_delay(attempt: int, retry_after: float | None = None, *, jitter: bool = True) -> float:
-    """Exponential backoff for a transient end: BACKOFF_STEPS[attempt] (capped), honouring a
-    retry-after floor, plus up to ~25% jitter (≤30 s) so a whole pentest doesn't retry in lockstep."""
-    base = BACKOFF_STEPS[min(max(0, int(attempt)), len(BACKOFF_STEPS) - 1)]
+    """Backoff for a transient end. When the provider said how long (retry-after), wait that (+1 s, at least
+    5 s) — the step table used to turn "retry after 5s" into 30-60 s. Otherwise BACKOFF_STEPS[attempt]
+    (capped). Plus up to ~25% jitter (≤30 s) so a whole pentest doesn't retry in lockstep."""
     if retry_after and retry_after > 0:
-        base = max(base, float(retry_after))
+        base = max(5.0, float(retry_after) + 1.0)
+    else:
+        base = BACKOFF_STEPS[min(max(0, int(attempt)), len(BACKOFF_STEPS) - 1)]
     if jitter:
         import random
         base += random.uniform(0.0, min(base * 0.25, 30.0))
