@@ -42,3 +42,11 @@ def test_plan_limit_error_is_not_classified_as_a_rate_limit():
     exc = oa.RequestTooLargeForPlanError("a single request is larger than m's per-minute token limit")
     reason, _ = live_agents.classify_error(exc)
     assert reason == "error"
+
+
+def test_provider_message_includes_openrouters_upstream_text():
+    e = _err(openai.RateLimitError, 429, "Provider returned error")
+    e.body["error"]["metadata"] = {"raw": "z-ai/glm-5.3:free is temporarily rate-limited upstream.",
+                                   "provider_name": "Upstream"}
+    m = oa.provider_message(e)
+    assert m.startswith("Provider returned error: z-ai/glm-5.3:free is temporarily rate-limited upstream")

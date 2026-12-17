@@ -185,6 +185,11 @@ def provider_message(exc: BaseException, limit: int = 300) -> str:
     if isinstance(body, dict):
         err = body.get("error") if isinstance(body.get("error"), dict) else body
         msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+        # OpenRouter: the message is a generic "Provider returned error"; the upstream's own text is metadata.raw
+        meta = err.get("metadata") if isinstance(err, dict) else None
+        raw = meta.get("raw") if isinstance(meta, dict) else None
+        if isinstance(raw, str) and raw.strip() and raw.strip() not in msg:
+            msg = f"{msg}: {raw.strip()}" if msg else raw.strip()
     msg = " ".join((msg or str(exc)).split())
     msg = re.split(r"\s+(?:Need more tokens\?|Upgrade to|Visit https?://)", msg, maxsplit=1)[0]
     return msg[:limit]
