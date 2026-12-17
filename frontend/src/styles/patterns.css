@@ -109,8 +109,13 @@
 .bui-prompt-bar:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px var(--accent-fill); }
 .bui-prompt-bar > textarea { width: 100%; min-height: 54px; max-height: 150px; resize: vertical; border: 0; outline: 0; padding: 12px 13px 6px; background: transparent; color: var(--text-bright); font: 13px/1.45 var(--font-ui); }
 .bui-prompt-bar > textarea::placeholder { color: var(--text-dim); }
-.prompt-toolbar { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 6px; }
+.prompt-toolbar { min-height: 40px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; padding: 4px 6px 6px; }
 .prompt-tools, .prompt-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* The tools side gives way (the model name ellipsizes, then the row wraps); the actions never shrink, so the
+   context ring and the Pause / Send buttons cannot slide over the model picker. */
+.prompt-tools { flex: 1 1 auto; }
+.prompt-tools button { flex: 0 0 auto; }
+.prompt-actions { flex: 0 0 auto; margin-left: auto; }
 .prompt-tools button, .prompt-tools select, .prompt-actions button {
   min-height: 28px;
   display: inline-flex;
@@ -125,7 +130,9 @@
   cursor: pointer;
 }
 .prompt-tools button:hover, .prompt-tools select:hover, .prompt-actions button:hover { background: var(--surface-3); color: var(--text-bright); }
-.prompt-tools select { max-width: 150px; }
+/* the picker is sized from 90px and grows into free space (up to 220px): the row wraps only when even 90px
+   does not fit beside the actions, instead of the picker sliding under them */
+.prompt-tools select { flex: 1 1 auto; width: 90px; min-width: 90px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prompt-actions .chat-send { border-color: var(--primary); background: var(--primary); color: var(--on-primary); padding-inline: 11px; font-weight: 620; }
 .prompt-actions .chat-pause { color: var(--amber); }
 .context-usage { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-3); }

@@ -350,7 +350,7 @@ export function AgentInteraction({ s, starter }: { s: Session; starter?: ReactNo
                   <select value={s.model || ""} onChange={(event) => {
                     store.setSessionModel(s.id, event.target.value);
                     setAgentModel(s.id, event.target.value);
-                  }} aria-label="Agent model">
+                  }} aria-label="Agent model" title={s.model || "Default model"}>
                     <option value="">Default model</option>
                     {runtime.models.map((model) => <option key={model} value={model}>{model}</option>)}
                   </select>
