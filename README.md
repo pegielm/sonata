@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="sonata logo: a conductor's hand holding a baton" width="120">
+</p>
+
 # sonata
 
 sonata is a locally run orchestrator for teams of AI penetration-testing agents. You describe an
