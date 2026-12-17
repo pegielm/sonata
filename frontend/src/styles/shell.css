@@ -98,8 +98,8 @@
 }
 .shell-live-summary > div { display: flex; align-items: center; gap: 7px; color: var(--text); font-size: 12px; font-weight: 600; }
 .shell-live-summary > span { display: block; margin: 3px 0 0 14px; }
-.shell-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); }
-.shell-live-dot.running { background: var(--green); box-shadow: 0 0 0 3px var(--green-fill); animation: pulse 1.8s ease-in-out infinite; }
+.shell-live-dot { width: 7px; height: 7px; box-sizing: border-box; display: inline-block; border-radius: 50%; border: 1.5px solid var(--text-dim); background: transparent; }
+.shell-live-dot.running { background: var(--text-bright); border-color: var(--text-bright); animation: dot-pulse 1.4s ease-in-out infinite; }
 .shell-sidebar-actions { display: flex; flex-direction: column; gap: 2px; padding-top: 7px; border-top: 1px solid var(--border); }
 .shell-sidebar-actions button {
   min-height: 34px;

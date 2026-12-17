@@ -35,15 +35,16 @@
 }
 .appbar .run-indicator.ws-run:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-bright); }
 .appbar .run-indicator.ws-run:disabled { cursor: default; opacity: .6; }
-.appbar .run-indicator.ws-run .run-dot { background: var(--text-dim); }
+.appbar .run-indicator.ws-run .run-dot { background: transparent; border-color: var(--text-dim); }
 .appbar .run-indicator.ws-run.on { color: var(--green); border-color: color-mix(in srgb, var(--green) 35%, var(--border)); }
-.appbar .run-indicator.ws-run.on .run-dot { background: var(--green); }
+.appbar .run-indicator.ws-run.on .run-dot { background: var(--text-bright); border-color: var(--text-bright); }
 .appbar .run-indicator.ws-run.waiting {
   color: var(--amber);
   border-color: color-mix(in srgb, var(--amber) 40%, var(--border));
   background: var(--amber-fill);
 }
-.appbar .run-indicator.ws-run.waiting .run-dot { background: var(--amber); animation: none; }
+.appbar .run-indicator.ws-run.waiting .run-dot { border: 0; border-radius: 0; background: transparent; animation: none; display: inline-grid; place-items: center; }
+.appbar .run-indicator.ws-run.waiting .run-dot::before { content: "?"; color: var(--text-bright); font: 800 11px/1 var(--font-ui); }
 .appbar .run-indicator.ws-run.waiting:hover:not(:disabled) { color: var(--amber); background: color-mix(in srgb, var(--amber) 18%, transparent); }
 
 @media (max-width: 1180px) {
@@ -88,7 +89,8 @@
 .shell-live-summary.ws-live-summary:hover { background: var(--surface-hover); border-color: var(--border-2); }
 .shell-live-summary.ws-live-summary.waiting { border-color: color-mix(in srgb, var(--amber) 35%, var(--border)); background: var(--amber-fill); }
 .shell-live-summary.ws-live-summary.waiting > span { color: var(--amber); font-weight: 600; }
-.shell-live-dot.waiting { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-fill); }
+.shell-live-dot.waiting { border: 0; border-radius: 0; background: transparent; display: inline-grid; place-items: center; }
+.shell-live-dot.waiting::before { content: "?"; color: var(--text-bright); font: 800 11px/1 var(--font-ui); }
 .shell-sidebar-actions button { border-radius: var(--r-sm); font-size: 13px; }
 
 /* pentest picker */

@@ -21,7 +21,6 @@
 .shell-view .chip.focused { border-color: var(--border); background: var(--surface-3); box-shadow: none; }
 .shell-view .chip.selected { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-fill); }
 
-.dot.stopped { background: var(--red); opacity: .58; }
 .agent-selection-bar { display: flex; align-items: center; gap: 4px; margin: 2px 0 7px; padding: 6px; border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border)); border-radius: var(--r-sm); background: var(--accent-fill); }
 .agent-selection-bar > span { min-width: 0; flex: 1; color: var(--accent); font-size: 11px; font-weight: 620; }
 .agent-selection-bar button { min-height: 26px; display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; padding: 0 7px; background: var(--surface-2); color: var(--text); font-size: 11px; cursor: pointer; }

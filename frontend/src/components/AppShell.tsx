@@ -3,11 +3,12 @@ import { store, useFindings, usePentests, useSessions } from "../store";
 import { useLoot, useOrchestratorSnapshots } from "../ws";
 import { useOrchestratorSync } from "./OrchestratorView";
 import type { ViewId } from "../types";
-import { PentestMenu } from "./PentestMenu";
+import { PentestMenu, type PentestActivity } from "./PentestMenu";
 import { TopAppBar } from "./TopAppBar";
 import { CommandPalette } from "./CommandPalette";
 import { Icon, type IconName } from "./icons";
 import { Badge } from "./ui/Primitives";
+import { SonataLogo } from "./SonataLogo";
 
 const NAV: Array<{ id: ViewId; label: string; icon: IconName; ctf?: "only" | "hide" }> = [
   { id: "dashboard", label: "Overview", icon: "home" },
@@ -47,8 +48,14 @@ export function AppShell({
   const isCtf = active?.mode === "ctf";
   const isDraft = active?.status === "draft"; // guided setup: only the Setup screen exists until it starts
   const counts: Record<string, number> = {};
+  // Per-pentest activity for the pentest list's status dot: waiting on you > working > idle (open sessions).
+  const activity: Record<string, PentestActivity> = {};
   sessions.forEach((session) => {
-    if (session.pentestId && !session.closed && session.kind !== "setup") counts[session.pentestId] = (counts[session.pentestId] ?? 0) + 1;
+    if (!session.pentestId || session.closed || session.kind === "setup") return;
+    counts[session.pentestId] = (counts[session.pentestId] ?? 0) + 1;
+    const cur = activity[session.pentestId];
+    const next: PentestActivity = session.pending ? "waiting_user" : session.status === "running" ? "running" : "idle";
+    if (cur !== "waiting_user" && (next !== "idle" || !cur)) activity[session.pentestId] = next;
   });
   const scoped = sessions.filter((session) => session.pentestId === activeId && !session.closed && session.kind !== "setup");
   const running = scoped.filter((session) => session.status === "running").length;
@@ -106,13 +113,13 @@ export function AppShell({
       {navOpen && <button className="shell-nav-scrim" aria-label="Close navigation" onClick={() => setNavOpen(false)} />}
       <aside className={`shell-sidebar ${navOpen ? "open" : ""}`}>
         <div className="shell-brand">
-          <span className="shell-brand-mark"><Icon name="sparkles" size={16} /></span>
+          <span className="shell-brand-mark"><SonataLogo size={19} /></span>
           <span>Sonata</span>
           <Badge tone="accent">Pentest</Badge>
         </div>
         <div className="shell-pentest-picker">
           <span className="shell-eyebrow">Workspace</span>
-          <PentestMenu counts={counts} onNew={onNewPentest} />
+          <PentestMenu counts={counts} activity={activity} onNew={onNewPentest} />
         </div>
         <nav className="shell-nav" aria-label="Pentest navigation">
           <span className="shell-eyebrow">Engagement</span>
