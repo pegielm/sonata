@@ -131,19 +131,19 @@ def ip_refusal(addr: str) -> str | None:
     candidates: list[Any] = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
         candidates += _embedded_v4(ip)
-    for c in candidates:
-        if c.is_loopback:
-            return f"{addr} is a loopback address"
-        if c.is_link_local:
-            return f"{addr} is link-local (this includes cloud metadata endpoints)"
-        if c.is_multicast:
-            return f"{addr} is a multicast address"
-        if c.is_unspecified:
-            return f"{addr} is unspecified"
-        if c.is_private:
-            return f"{addr} is a private-network address"
-        if c.is_reserved or not c.is_global:
-            return f"{addr} is not a public internet address"
+    # Each category is checked against EVERY form (the address and its embedded IPv4) before the next, so the
+    # most specific reason wins on every Python: before 3.13, ::ffff:127.0.0.1 itself is "private", not loopback.
+    checks = (
+        (lambda c: c.is_loopback, "is a loopback address"),
+        (lambda c: c.is_link_local, "is link-local (this includes cloud metadata endpoints)"),
+        (lambda c: c.is_multicast, "is a multicast address"),
+        (lambda c: c.is_unspecified, "is unspecified"),
+        (lambda c: c.is_private, "is a private-network address"),
+        (lambda c: c.is_reserved or not c.is_global, "is not a public internet address"),
+    )
+    for test, why in checks:
+        if any(test(c) for c in candidates):
+            return f"{addr} {why}"
     return None
 
 
